@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback } from "react";
 import useAutoRefresh from '../hooks/useAutoRefresh';
 import { Loader, ChevronLeft, ChevronRight, Search, CalendarDays } from "lucide-react";
 import "../CSS/ReservasAdmin.css";
+import BotonDescargarPdf from "./BotonDescargarPdf";
+import { exportarReservasPdf } from "../utils/exportarReservasPdf";
 
 const ReservasAdmin = () => {
   const [reservas, setReservas] = useState([]);
@@ -409,6 +411,18 @@ const ReservasAdmin = () => {
               <option key={cab} value={cab}>{cab}</option>
             ))}
           </select>
+          <BotonDescargarPdf
+            disabled={loading}
+            onDescargar={() => exportarReservasPdf(filteredReservas, {
+              periodo: getResumenRango(),
+              busqueda: searchTerm.trim(),
+              estado: estadoFilter,
+              clase: claseFilter,
+              instructora: instructorFilter,
+              caballo: caballoFilter,
+            })}
+            onError={() => showNotification("No se pudo generar el PDF. Inténtalo de nuevo.", "error")}
+          />
         </div>
 
         {/* Resumen de filtros */}

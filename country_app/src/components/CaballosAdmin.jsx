@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import ReactDOM from "react-dom";
 import { Loader, UserPlus, Trash2, Edit, ChevronLeft, ChevronRight, Search, MoreVertical, PawPrint } from "lucide-react";
 import "../CSS/CaballosAdmin.css";
+import BotonDescargarPdf from "./BotonDescargarPdf";
+import { exportarCaballosPdf } from "../utils/exportarCaballosPdf";
 
 const CaballosAdmin = () => {
   const [caballos, setCaballos] = useState([]);
@@ -430,6 +432,16 @@ const CaballosAdmin = () => {
             <option value="avanzado">Avanzado</option>
             <option value="salto">Salto</option>
           </select>
+          <BotonDescargarPdf
+            disabled={loading}
+            onDescargar={() => exportarCaballosPdf(filteredCaballos, {
+              busqueda: searchTerm.trim(),
+              disponibilidad: disponibilidadFilter,
+              estatus: estatusFilter,
+              especialidad: especialidadFilter,
+            })}
+            onError={() => showNotification("No se pudo generar el PDF. Inténtalo de nuevo.", "error")}
+          />
         </div>
 
         {/* Resumen de filtros */}

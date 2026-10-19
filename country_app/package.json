@@ -17,6 +17,8 @@
     "@fortawesome/react-fontawesome": "^3.0.2",
     "axios": "^1.11.0",
     "date-fns": "^4.1.0",
+    "jspdf": "4.2.1",
+    "jspdf-autotable": "5.0.8",
     "lucide-react": "^0.543.0",
     "luxon": "^3.7.2",
     "react": "^19.1.0",

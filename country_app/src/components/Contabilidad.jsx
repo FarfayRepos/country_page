@@ -3,6 +3,8 @@ import ReactDOM from "react-dom"
 import "../CSS/Contabilidad.css"
 import LogoutButton from './LogoutBoton'
 import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit, Copy, ChevronLeft, ChevronRight, Users, UserCheck, UserX, PawPrint, GraduationCap, CalendarDays, CalendarPlus, Ban, CalendarCheck, LayoutGrid, BarChart3, Home, ArrowRight, Bell, Mail, Send, Trash2 } from "lucide-react"
+import { exportarClientesPdf } from "../utils/exportarClientesPdf";
+import BotonDescargarPdf from "./BotonDescargarPdf";
 import ModalEliminarUsuario from "./registro/ModalEliminarUsuario";
 import useRoleGuard from '../hooks/useRoleGuard';
 import useAutoRefresh from '../hooks/useAutoRefresh';
@@ -1341,6 +1343,16 @@ const MembershipAdminDashboard = () => {
                   ) : null;
                 })()}
               </button>
+              <BotonDescargarPdf
+                disabled={loading}
+                onDescargar={() => exportarClientesPdf(filteredMembers, {
+                  busqueda: searchTerm.trim(),
+                  estado: statusFilter,
+                  nivel: levelFilter,
+                  soloVencidos: showOverdueFilter,
+                })}
+                onError={() => showNotification("No se pudo generar el PDF. Inténtalo de nuevo.", "error")}
+              />
             </div>
 
           {/* Resumen de filtros */}
