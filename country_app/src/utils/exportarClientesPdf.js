@@ -11,11 +11,11 @@ const NIVELES = {
 };
 
 const COLUMNAS = [
-  { titulo: "Nombre", ancho: 52 },
-  { titulo: "Email", ancho: 62 },
+  { titulo: "Nombre", ancho: 50 },
+  { titulo: "Email", ancho: 58 },
   { titulo: "Estado", ancho: 22 },
-  { titulo: "Nivel", ancho: 25 },
-  { titulo: "Mensualidad", ancho: 26, align: "right" },
+  { titulo: "Nivel", ancho: 24 },
+  { titulo: "Mensualidad", ancho: 32, align: "right" },
   { titulo: "Último pago", ancho: 27, align: "center" },
   { titulo: "Próximo pago", align: "center" },
 ];

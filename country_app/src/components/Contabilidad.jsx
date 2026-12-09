@@ -5,6 +5,7 @@ import LogoutButton from './LogoutBoton'
 import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit, Copy, ChevronLeft, ChevronRight, Users, UserCheck, UserX, PawPrint, GraduationCap, CalendarDays, CalendarPlus, Ban, CalendarCheck, LayoutGrid, BarChart3, Home, ArrowRight, Bell, Mail, Send, Trash2 } from "lucide-react"
 import { exportarClientesPdf } from "../utils/exportarClientesPdf";
 import BotonDescargarPdf from "./BotonDescargarPdf";
+import { formatearMoneda, MONEDA } from "../utils/moneda";
 import ModalEliminarUsuario from "./registro/ModalEliminarUsuario";
 import useRoleGuard from '../hooks/useRoleGuard';
 import useAutoRefresh from '../hooks/useAutoRefresh';
@@ -233,17 +234,6 @@ const MembershipAdminDashboard = () => {
       console.error("Error obteniendo credenciales reales:", error)
     }
     return null
-  }
-
-  // Función para formatear números con separadores de miles
-  const formatCurrency = (amount) => {
-    if (!amount && amount !== 0) return ""
-    const num = parseFloat(amount)
-    if (isNaN(num)) return ""
-    return num.toLocaleString('en-US', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2
-    })
   }
 
   // Función para formatear número con separadores de miles para input
@@ -1514,7 +1504,7 @@ const MembershipAdminDashboard = () => {
                               </label>
                             )}
                           </td>
-                          <td className="td-fee">${formatCurrency(member.monthlyFee)}</td>
+                          <td className="td-fee">{formatearMoneda(member.monthlyFee)}</td>
                           <td>{formatDate(member.lastPaymentDate)}</td>
                           <td className={expired ? "td-expired" : "td-normal"}>
                             {formatDate(member.proximaFecha) || "-"}
@@ -1712,7 +1702,7 @@ const MembershipAdminDashboard = () => {
             <div className="modal-content" onClick={(e) => e.stopPropagation()}>
               <h2>{selectedMember.name}</h2>
               <div className="modal-field">
-                <label>Monto Mensualidad:</label>
+                <label>Monto Mensualidad ({MONEDA}):</label>
                 <input
                   type="number"
                   value={selectedMember.monthlyFee === 0 ? "" : selectedMember.monthlyFee}
@@ -2138,7 +2128,7 @@ const MembershipAdminDashboard = () => {
                 <h3>Información de Pagos</h3>
                 <div className="modal-grid-2">
                   <div className="modal-field">
-                    <label>Monto Mensualidad *:</label>
+                    <label>Monto Mensualidad ({MONEDA}) *:</label>
                     <input
                       type="text"
                       value={newClient.monto === "" ? "" : formatNumberInput(newClient.monto)}
@@ -2278,7 +2268,7 @@ const MembershipAdminDashboard = () => {
                     {paymentHistory.map((payment, index) => (
                       <div key={index} className="payment-card">
                         <div className="payment-card-top">
-                          <div className="payment-amount">${formatCurrency(payment.monto)}</div>
+                          <div className="payment-amount">{formatearMoneda(payment.monto)}</div>
                           <div className="payment-card-actions">
                             <span className={`payment-status-tag ${payment.estatus_pago === 'pagado' ? 'tag-paid' : payment.estatus_pago === 'pendiente' ? 'tag-pending' : 'tag-overdue'}`}>
                               {payment.estatus_pago || "N/A"}
@@ -2321,7 +2311,7 @@ const MembershipAdminDashboard = () => {
                 <h3>Agregar Nuevo Pago</h3>
                 <div className="modal-grid-2">
                   <div className="modal-field">
-                    <label>Monto *:</label>
+                    <label>Monto ({MONEDA}) *:</label>
                     <input
                       type="text"
                       value={newPayment.monto === "" || newPayment.monto === 0 ? "" : formatNumberInput(newPayment.monto)}
@@ -2435,7 +2425,7 @@ const MembershipAdminDashboard = () => {
               
               <div className="modal-content">
                 <div className="modal-field">
-                  <label>Monto *:</label>
+                  <label>Monto ({MONEDA}) *:</label>
                   <input
                     type="text"
                     value={editingPayment?.monto ? formatNumberInput(editingPayment.monto) : ""}

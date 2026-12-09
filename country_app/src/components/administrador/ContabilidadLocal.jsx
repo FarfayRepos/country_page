@@ -6,6 +6,7 @@ import LogoutButton from '../LogoutBoton'
 import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit } from "lucide-react"
 import useRoleGuard from '../../hooks/useRoleGuard';
 import useAutoRefresh from '../../hooks/useAutoRefresh';
+import { formatearMoneda, MONEDA } from '../../utils/moneda';
 
 const MembershipAdminDashboardLocal = () => {
   useRoleGuard(['admin', 'contabilidad']);
@@ -170,17 +171,6 @@ const MembershipAdminDashboardLocal = () => {
       console.error("Error obteniendo credenciales reales:", error)
     }
     return null
-  }
-
-  // Función para formatear números con separadores de miles
-  const formatCurrency = (amount) => {
-    if (!amount && amount !== 0) return ""
-    const num = parseFloat(amount)
-    if (isNaN(num)) return ""
-    return num.toLocaleString('en-US', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2
-    })
   }
 
   // Función para mostrar notificaciones
@@ -847,7 +837,7 @@ const MembershipAdminDashboardLocal = () => {
                           <option value="Pendiente">Pendiente</option>
                         </select>
                       </td>
-                      <td className="cl-fee-cell">${formatCurrency(member.monthlyFee)}</td>
+                      <td className="cl-fee-cell">{formatearMoneda(member.monthlyFee)}</td>
                       <td>{formatDate(member.lastPaymentDate)}</td>
                       <td className={`cl-next-cell${expired ? " is-expired" : ""}`}>
                         {formatDate(member.proximaFecha) || "-"}
@@ -896,7 +886,7 @@ const MembershipAdminDashboardLocal = () => {
             <div className="modal-content" onClick={(e) => e.stopPropagation()}>
               <h2>{selectedMember.name}</h2>
               <div className="modal-field">
-                <label>Monto Mensualidad:</label>
+                <label>Monto Mensualidad ({MONEDA}):</label>
                 <input
                   type="number"
                   value={selectedMember.monthlyFee === 0 ? "" : selectedMember.monthlyFee}
@@ -1127,7 +1117,7 @@ const MembershipAdminDashboardLocal = () => {
               <div className="modal-section">
                 <h3>Información de Pagos</h3>
                 <div className="modal-field">
-                  <label>Monto Mensualidad *:</label>
+                  <label>Monto Mensualidad ({MONEDA}) *:</label>
                   <input
                     type="number"
                     value={newClient.monto === "" ? "" : newClient.monto}
@@ -1217,7 +1207,7 @@ const MembershipAdminDashboardLocal = () => {
                     {paymentHistory.map((payment, index) => (
                       <div key={index} className="payment-item">
                         <div className="payment-info">
-                          <div className="payment-amount">${formatCurrency(payment.monto)}</div>
+                          <div className="payment-amount">{formatearMoneda(payment.monto)}</div>
                           <div className="payment-concept">Concepto: {payment.concepto || "N/A"}</div>
                           <div className="payment-status">Estado: {payment.estatus_pago || "N/A"}</div>
                           <div className="payment-dates">
@@ -1245,7 +1235,7 @@ const MembershipAdminDashboardLocal = () => {
               <div className="modal-section">
                 <h3>Agregar Nuevo Pago</h3>
                 <div className="modal-field">
-                  <label>Monto *:</label>
+                  <label>Monto ({MONEDA}) *:</label>
                   <input
                     type="number"
                     value={newPayment.monto === 0 ? "" : newPayment.monto}
@@ -1343,7 +1333,7 @@ const MembershipAdminDashboardLocal = () => {
               
               <div className="modal-content">
                 <div className="modal-field">
-                  <label>Monto *:</label>
+                  <label>Monto ({MONEDA}) *:</label>
                   <input
                     type="number"
                     value={editingPayment?.monto || ""}

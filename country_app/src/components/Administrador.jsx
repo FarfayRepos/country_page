@@ -69,10 +69,6 @@ const AdminPanel = () => {
     });
   };
 
-  const formatCurrency = (amount) => {
-    return amount.toLocaleString('es-MX');
-  };
-
   const getActivityClass = (actividad) => {
     const classes = {
       yoga: 'activity-yoga',

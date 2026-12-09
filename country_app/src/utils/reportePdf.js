@@ -3,6 +3,7 @@
 // encabezado con el logo, tablas (simples o agrupadas) y pie de página.
 // jsPDF se carga bajo demanda para no sumar su peso al bundle inicial.
 import logoUrl from "../img/El_refugio_logo.png";
+import { formatearMoneda } from "./moneda";
 
 const CAFE = [107, 68, 35];
 const CAFE_CLARO = [250, 245, 240];
@@ -31,10 +32,7 @@ export const fechaCorta = (valor) => {
   return a && m && d ? `${d}/${m}/${a}` : "-";
 };
 
-export const moneda = (valor) => {
-  const num = parseFloat(valor);
-  return isNaN(num) ? "-" : `$${num.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-};
+export const moneda = (valor) => formatearMoneda(valor, "-");
 
 export const plural = (n, singular, pluralTxt = `${singular}s`) => `${n} ${n === 1 ? singular : pluralTxt}`;
 

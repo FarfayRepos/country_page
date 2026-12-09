@@ -1312,16 +1312,6 @@ const InstructorasAdmin = () => {
     }
   };
 
-  const formatCurrency = (amount) => {
-    if (!amount && amount !== 0) return "";
-    const num = parseFloat(amount);
-    if (isNaN(num)) return "";
-    return num.toLocaleString('en-US', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2
-    });
-  };
-
   const formatDate = (dateString) => {
     if (!dateString) return "";
     const date = new Date(dateString);
