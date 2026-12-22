@@ -1,5 +1,7 @@
 import express from 'express';
 import db from '../server/db.js';
+import { registrarHistorial } from '../server/historial.js';
+import { bloqueoPorPago, ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
 import {
   verificarToken,
   requiereStaff,
@@ -711,16 +713,29 @@ router.patch('/update-status/:id', requiereStaff, async (req, res) => {
   }
 
   try {
-    const [result] = await db.query(
-      "UPDATE usuarios SET estatus=? WHERE id=?",
-      [estatus.toLowerCase(), id]
-    );
+    const nuevo = estatus.toLowerCase();
 
-    if (result.affectedRows === 0) {
+    // Estatus anterior, para dejarlo en el historial.
+    const [[previo]] = await db.query(
+      "SELECT nombre, apellido, rol, estatus FROM usuarios WHERE id=?",
+      [id]
+    );
+    if (!previo) {
       return res.status(404).json({ error: 'Usuario no encontrado' });
     }
 
-    res.json({ message: 'Estado actualizado correctamente', estatus: estatus.toLowerCase() });
+    await db.query("UPDATE usuarios SET estatus=? WHERE id=?", [nuevo, id]);
+
+    if (previo.estatus !== nuevo) {
+      const nombreUsuario = `${previo.nombre || ''} ${previo.apellido || ''}`.trim();
+      await registrarHistorial(
+        req.usuario?.id,
+        `Cambio de estatus · ${previo.rol || 'usuario'} #${id} (${nombreUsuario}): ` +
+          `${previo.estatus || 'sin estatus'} → ${nuevo} · por ${req.usuario?.username || 'desconocido'} (${req.usuario?.rol || '-'})`
+      );
+    }
+
+    res.json({ message: 'Estado actualizado correctamente', estatus: nuevo });
   } catch (err) {
     console.error('Error al actualizar estado:', err);
 
@@ -1161,17 +1176,11 @@ router.get('/payment-status', requiereStaff, async (req, res) => {
         c.concepto,
         c.estatus_pago,
         DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH) AS proxima_fecha_pago,
-        DATEDIFF(CURDATE(), DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH)) AS dias_vencido
+        DATEDIFF(${HOY_CANCUN_SQL}, DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH)) AS dias_vencido
       FROM usuarios u
-      LEFT JOIN contabilidad c ON u.id = c.cliente_id
-      WHERE u.rol = 'cliente' AND (
-        c.id = (
-          SELECT MAX(c2.id) 
-          FROM contabilidad c2 
-          WHERE c2.cliente_id = u.id
-        )
-        OR c.id IS NULL
-      )
+      -- Último pago "pagado" por fecha (misma regla que el bloqueo automático).
+      LEFT JOIN contabilidad c ON c.id = ${ultimoPagoSql('u.id')}
+      WHERE u.rol = 'cliente'
       ORDER BY c.fecha_pago DESC
     `;
 
@@ -1184,8 +1193,8 @@ router.get('/payment-status', requiereStaff, async (req, res) => {
       if (row.fecha_pago && row.proxima_fecha_pago) {
         const diasVencido = row.dias_vencido;
         
-        if (diasVencido > 0) {
-          // Ya pasó la fecha de pago
+        if (diasVencido >= 0) {
+          // Llegó o pasó la fecha de corte: el cliente queda bloqueado desde ese día
           estado_pago = 'vencido';
           dias_restantes = diasVencido * -1; // Negativo indica días vencidos
         } else if (diasVencido >= -7 && diasVencido < 0) {
@@ -1319,6 +1328,16 @@ router.put('/payment/:id', requiereStaff, async (req, res) => {
 });
 
 // Obtener información de un usuario específico
+// Acceso del usuario de la sesión: el frontend lo consulta para cerrar la
+// sesión de un cliente que quedó bloqueado por falta de pago con la app abierta.
+router.get('/mi-acceso', verificarToken, async (req, res) => {
+  const bloqueo = await bloqueoPorPago({ id: req.usuario.id, rol: req.usuario.rol });
+  if (bloqueo) {
+    return res.json({ bloqueado: true, codigo: 'PAGO_VENCIDO', corte: bloqueo.corte, mensaje: bloqueo.mensaje });
+  }
+  res.json({ bloqueado: false });
+});
+
 router.get('/:id', verificarToken, requiereSelfOStaff(), async (req, res) => {
   const { id } = req.params;
 

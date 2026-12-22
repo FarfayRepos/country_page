@@ -334,6 +334,95 @@ export const indicadores = (r) => [
   { clave: "vencidos", etiqueta: "Mensualidades vencidas hoy", valor: String(r.vencidos.length) },
 ];
 
+// ---------- Auditoría de pagos ----------
+
+export const ALERTAS_PAGO = {
+  futura: { etiqueta: "Fecha futura", descripcion: "La fecha del pago es posterior a hoy (posible error de captura)." },
+  simbolico: { etiqueta: "Monto simbólico", descripcion: `Monto menor a $${MONTO_MINIMO_PRECIO} (ej. $0 o $1): registro de prueba o migrado.` },
+  duplicado: { etiqueta: "Posible duplicado", descripcion: "Mismo cliente, misma fecha y mismo monto que otro registro." },
+  pendiente: { etiqueta: "Pendiente", descripcion: "Pago registrado como pendiente o vencido." },
+};
+
+/** Alertas de cada pago: Map(id → ["futura", "simbolico", ...]). */
+export function detectarAlertas(pagos = [], hoy = "") {
+  const grupos = new Map();
+  pagos.forEach((p) => {
+    const k = `${p.cliente_id}|${p.fecha}|${p.monto}`;
+    grupos.set(k, (grupos.get(k) || 0) + 1);
+  });
+  const alertas = new Map();
+  pagos.forEach((p) => {
+    const lista = [];
+    if (hoy && p.fecha > hoy) lista.push("futura");
+    if (p.monto < MONTO_MINIMO_PRECIO) lista.push("simbolico");
+    if (grupos.get(`${p.cliente_id}|${p.fecha}|${p.monto}`) > 1) lista.push("duplicado");
+    if (p.estado === "pendiente" || p.estado === "vencido") lista.push("pendiente");
+    if (lista.length) alertas.set(p.id, lista);
+  });
+  return alertas;
+}
+
+// ---------- Pagos que cubren más de un mes (según la observación capturada) ----------
+
+const MESES_OBS = [
+  ["enero", "ene"], ["febrero", "feb"], ["marzo", "mar"], ["abril", "abr"], ["mayo", "may"], ["junio", "jun"],
+  ["julio", "jul"], ["agosto", "ago"], ["septiembre", "setiembre", "sept", "sep"], ["octubre", "oct"],
+  ["noviembre", "nov"], ["diciembre", "dic"],
+];
+const MES_CORTO = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+const RX_MES = MESES_OBS.flat().sort((a, b) => b.length - a.length).join("|");
+// Dos o más meses unidos por "y", ",", "a", "al", "-" o "e" (ej. "JULIO Y AGOSTO", "OCT Y DIC 26").
+const RX_VARIOS = new RegExp(`\\b(?:${RX_MES})\\b(?:\\s*\\d{2,4})?(?:\\s*(?:,|-|\\by\\b|\\be\\b|\\ba\\b|\\bal\\b)\\s*\\b(?:${RX_MES})\\b(?:\\s*\\d{2,4})?)+`, "g");
+const RX_NUM_MESES = /\b(dos|tres|cuatro|[2-9])\s+meses\b/;
+// Meses mencionados como adeudo, no como pagados (ej. "PENDIENTES MARZO, ABRIL Y MAYO").
+const RX_ADEUDO = /\b(pendientes?|debe|restan?|faltan?)\s*$/;
+
+const numeroMes = (palabra) => MESES_OBS.findIndex((alias) => alias.includes(palabra));
+
+/**
+ * Detecta en la observación si el pago cubre más de un mes.
+ * Devuelve { meses: [0-11], texto: "Jul y Ago" } o null.
+ */
+export function mesesEnObservacion(observacion = "") {
+  const t = String(observacion).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (!t) return null;
+  for (const m of t.matchAll(RX_VARIOS)) {
+    if (RX_ADEUDO.test(t.slice(0, m.index))) continue;
+    const nums = (m[0].match(new RegExp(`\\b(?:${RX_MES})\\b`, "g")) || []).map(numeroMes);
+    // "ENERO A MARZO" / "ENE-MAR": rango de meses.
+    if (nums.length === 2 && /\s(a|al)\s|-/.test(m[0])) {
+      const [ini, fin] = nums;
+      const meses = [];
+      for (let n = ini; meses.length < 12; n = (n + 1) % 12) { meses.push(n); if (n === fin) break; }
+      if (meses.length >= 2) return { meses, texto: `${MES_CORTO[ini]} a ${MES_CORTO[fin]} (${meses.length} meses)` };
+    }
+    const meses = [...new Set(nums)];
+    if (meses.length >= 2) {
+      const nombres = meses.map((n) => MES_CORTO[n]);
+      return { meses, texto: `${nombres.slice(0, -1).join(", ")} y ${nombres[nombres.length - 1]}` };
+    }
+  }
+  const n = t.match(RX_NUM_MESES);
+  return n ? { meses: [], texto: `${n[1]} meses` } : null;
+}
+
+export const ETIQUETA_VARIOS_MESES = "Pago de varios meses";
+
+/** CSV de la tabla de pagos tal como se ve (filtros y orden de la tabla). */
+export const csvPagosVista = (lista, alertas) => ({
+  columnas: ["Folio", ...csvPagos([]).columnas, "Observación", "Varios meses", "Alertas"],
+  filas: lista.map((p) => {
+    const vm = mesesEnObservacion(p.observacion);
+    return [
+      p.id,
+      ...csvPagos([p]).filas[0],
+      p.observacion || "",
+      vm ? `Sí (${vm.texto})` : "",
+      (alertas.get(p.id) || []).map((a) => ALERTAS_PAGO[a].etiqueta).join(" / "),
+    ];
+  }),
+});
+
 // ---------- Rachas: meses seguidos pagando sin fallar ----------
 
 const mesAnterior = (yyyyMm) => {

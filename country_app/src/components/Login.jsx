@@ -79,6 +79,13 @@ const Login = () => {
     }
   }, []);
 
+  // Aviso cuando se cerró la sesión de un cliente por falta de pago.
+  useEffect(() => {
+    if (location.state?.mensajeBloqueo) {
+      setErrors((prev) => ({ ...prev, general: location.state.mensajeBloqueo }));
+    }
+  }, [location.state]);
+
   const validateField = (name, value) => {
     if (name === "password") {
       return value.length >= 4

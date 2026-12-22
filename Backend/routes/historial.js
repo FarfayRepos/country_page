@@ -1,0 +1,85 @@
+// Historial de cambios (bitácora de la tabla `historial`).
+// Solo las cuentas de USUARIOS_HISTORIAL pueden consultarlo.
+import express from 'express';
+import db from '../server/db.js';
+import { verificarToken, requiereHistorial } from '../server/auth.js';
+
+const router = express.Router();
+
+router.use(verificarToken, requiereHistorial);
+
+const fechaValida = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '') && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+const POR_PAGINA = [25, 50, 100];
+// Tipos de registro (por el inicio del texto de la acción).
+const TIPOS = {
+  estatus: 'Cambio de estatus',
+  bloqueo: 'Bloqueo automático por falta de pago',
+};
+
+// GET /api/historial?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&usuario_id=(id|sistema)&tipo=(estatus|bloqueo)&q=&pagina=1&por_pagina=50
+router.get('/', async (req, res) => {
+  const { desde, hasta, usuario_id, tipo, q } = req.query;
+  const porPagina = POR_PAGINA.includes(Number(req.query.por_pagina)) ? Number(req.query.por_pagina) : 50;
+  const pagina = Math.max(1, parseInt(req.query.pagina, 10) || 1);
+
+  const where = [];
+  const params = [];
+  // `fecha` se guarda en UTC (NOW() del servidor MySQL); los filtros llegan en
+  // fecha de Cancún (UTC-5 todo el año), así que se recorren 5 horas.
+  if (fechaValida(desde)) { where.push('h.fecha >= DATE_ADD(?, INTERVAL 5 HOUR)'); params.push(`${desde} 00:00:00`); }
+  if (fechaValida(hasta)) { where.push('h.fecha < DATE_ADD(DATE_ADD(?, INTERVAL 1 DAY), INTERVAL 5 HOUR)'); params.push(`${hasta} 00:00:00`); }
+  if (/^\d+$/.test(usuario_id || '')) { where.push('h.usuario_id = ?'); params.push(Number(usuario_id)); }
+  if (usuario_id === 'sistema') where.push('h.usuario_id IS NULL');
+  if (TIPOS[tipo]) { where.push("h.accion LIKE CONCAT(?, '%')"); params.push(TIPOS[tipo]); }
+  if (q && String(q).trim()) { where.push('h.accion LIKE ?'); params.push(`%${String(q).trim().slice(0, 100)}%`); }
+  const filtro = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+  try {
+    const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM historial h ${filtro}`, params);
+
+    const [registros] = await db.query(
+      `SELECT h.id, h.usuario_id, h.accion,
+              DATE_FORMAT(h.fecha, '%Y-%m-%d %H:%i:%s') AS fecha,
+              u.username, u.nombre, u.apellido, u.rol
+       FROM historial h
+       LEFT JOIN usuarios u ON u.id = h.usuario_id
+       ${filtro}
+       ORDER BY h.fecha DESC, h.id DESC
+       LIMIT ? OFFSET ?`,
+      [...params, porPagina, (pagina - 1) * porPagina]
+    );
+
+    // Quiénes aparecen en el historial (para el filtro por usuario).
+    const [autores] = await db.query(
+      `SELECT DISTINCT h.usuario_id, u.username, u.nombre, u.apellido
+       FROM historial h LEFT JOIN usuarios u ON u.id = h.usuario_id
+       WHERE h.usuario_id IS NOT NULL
+       ORDER BY u.username`
+    );
+
+    res.json({
+      total: Number(total),
+      pagina,
+      porPagina,
+      registros: registros.map((r) => ({
+        id: r.id,
+        fecha: r.fecha,
+        usuario_id: r.usuario_id,
+        username: r.username || '',
+        nombre: `${r.nombre || ''} ${r.apellido || ''}`.trim(),
+        rol: r.rol || '',
+        accion: r.accion || '',
+      })),
+      autores: autores.map((a) => ({
+        usuario_id: a.usuario_id,
+        username: a.username || `#${a.usuario_id}`,
+        nombre: `${a.nombre || ''} ${a.apellido || ''}`.trim(),
+      })),
+    });
+  } catch (err) {
+    console.error('❌ Error al consultar historial:', err);
+    res.status(500).json({ error: 'No se pudo consultar el historial' });
+  }
+});
+
+export default router;

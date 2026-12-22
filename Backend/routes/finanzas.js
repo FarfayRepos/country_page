@@ -101,6 +101,7 @@ router.get('/', async (req, res) => {
          c.concepto,
          c.estatus_pago,
          c.metodo_pago,
+         c.observaciones,
          u.nombre,
          u.apellido,
          u.tipo_nivel,
@@ -127,6 +128,7 @@ router.get('/', async (req, res) => {
         categoria: categoriaConcepto(r.concepto || ''),
         metodo: r.metodo_pago || '',
         estado: r.estatus_pago || '',
+        observacion: (r.observaciones || '').replace(/\s+/g, ' ').trim(),
       }))
       .filter((p) => !f.concepto || p.categoria === f.concepto);
 

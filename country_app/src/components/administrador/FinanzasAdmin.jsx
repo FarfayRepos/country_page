@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "react-toastify"
 import {
   BarChart3, CalendarClock, CheckCircle, CreditCard, Download, FileSpreadsheet, FileText,
-  Filter, Lock, Receipt, RefreshCw, Users, Wallet, X, AlertTriangle, TrendingUp,
+  Filter, Lock, Receipt, RefreshCw, Search, Users, Wallet, X, AlertTriangle, TrendingUp,
 } from "lucide-react"
 import "../../CSS/Contabilidad.css"
 import "../../CSS/DashboardCaballos.css"
@@ -16,7 +16,7 @@ import { obtenerUsernameToken } from "../../utils/sesion"
 import {
   USUARIOS_REPORTES_FINANCIEROS, NIVELES, TIPOS_CLIENTE, METODOS, ESTADOS_PAGO, ESTATUS_CLIENTE,
   PERIODOS, FILTROS_VACIOS, aQuery, textoPeriodo, filtrosActivos, calcularResumen, indicadores,
-  REPORTES, reporte, MONTO_MINIMO_PRECIO, calcularRachas, textoMes, pagaDesde, COLOR_METODO, COLOR_TIPO_CLIENTE, ORDEN_TIPOS, monedaCorta, nivelTexto, tipoTexto, metodoTexto, estadoTexto, pct,
+  REPORTES, reporte, MONTO_MINIMO_PRECIO, ALERTAS_PAGO, detectarAlertas, csvPagosVista, mesesEnObservacion, ETIQUETA_VARIOS_MESES, calcularRachas, textoMes, pagaDesde, COLOR_METODO, COLOR_TIPO_CLIENTE, ORDEN_TIPOS, monedaCorta, nivelTexto, tipoTexto, metodoTexto, estadoTexto, pct,
 } from "../../utils/finanzas"
 
 // Módulo de Finanzas (sección 12): filtros avanzados, indicadores y
@@ -25,7 +25,6 @@ import {
 const API = "https://elrefugiocountryclub.com/api/api/finanzas"
 const CLAVE_FILTROS = "finanzas_filtros"
 const CLAVE_VISTA = "finanzas_vista"
-const FILAS_POR_PAGINA = 50
 
 const VISTAS = [
   { key: "resumen", label: "Resumen", icon: BarChart3 },
@@ -103,7 +102,6 @@ export default function FinanzasAdmin() {
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState(null)
   const [ocupado, setOcupado] = useState(null)
-  const [paginaPagos, setPaginaPagos] = useState(1)
   // Filtro propio de la gráfica "Clientes que pagan cada mes" (tipo de cliente)
   const [tipoClientesMes, setTipoClientesMes] = useState("")
 
@@ -121,7 +119,6 @@ export default function FinanzasAdmin() {
       if (!res.ok) throw new Error(`No se pudo cargar la información financiera (error ${res.status}).`)
       const json = await res.json()
       setDatos({ ...json, filtrosConsultados: filtros })
-      setPaginaPagos(1)
     } catch (e) {
       setDatos(null)
       setError(e.message || "No se pudo conectar con el servidor.")
@@ -367,8 +364,8 @@ export default function FinanzasAdmin() {
       )}
       {resumen && vista === "pagos" && (
         <VistaPagos
-          pagos={datos.pagos} resumen={resumen} exportarProps={exportarProps}
-          pagina={paginaPagos} setPagina={setPaginaPagos}
+          key={JSON.stringify(datos.filtrosConsultados)}
+          pagos={datos.pagos} resumen={resumen} exportarProps={exportarProps} hoy={hoy}
           clienteFiltrado={!!aplicados.cliente_id}
         />
       )}
@@ -760,47 +757,249 @@ function TablaTopClientes({ clientes, total, mesesPagados }) {
   )
 }
 
-function VistaPagos({ pagos, resumen, exportarProps, pagina, setPagina, clienteFiltrado }) {
-  const visibles = pagos.slice(0, pagina * FILAS_POR_PAGINA)
+const COLUMNAS_PAGOS = [
+  { clave: "id", titulo: "Folio", num: true },
+  { clave: "fecha", titulo: "Fecha" },
+  { clave: "cliente", titulo: "Cliente" },
+  { clave: "concepto", titulo: "Concepto" },
+  { clave: "metodo", titulo: "Método" },
+  { clave: "estado", titulo: "Estado" },
+  { clave: "monto", titulo: "Monto", num: true },
+  { clave: "observacion", titulo: "Observación" },
+]
+const REVISION_OPCIONES = [
+  ["", "Todos los registros"],
+  ["alertas", "Solo con alertas"],
+  ...Object.entries(ALERTAS_PAGO).map(([k, v]) => [k, v.etiqueta]),
+  ["variosMeses", ETIQUETA_VARIOS_MESES],
+  ["conObservacion", "Con observación"],
+]
+const normalizar = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+
+function VistaPagos({ pagos, resumen, exportarProps, hoy, clienteFiltrado }) {
+  const [busqueda, setBusqueda] = useState("")
+  const [montoMin, setMontoMin] = useState("")
+  const [montoMax, setMontoMax] = useState("")
+  const [revision, setRevision] = useState("")
+  const [orden, setOrden] = useState({ clave: "fecha", dir: "desc" })
+  const [porPagina, setPorPagina] = useState(25)
+  const [pagina, setPagina] = useState(1)
+
+  const alertas = useMemo(() => detectarAlertas(pagos, hoy), [pagos, hoy])
+  const conteoAlertas = useMemo(() => {
+    const c = Object.fromEntries(Object.keys(ALERTAS_PAGO).map((k) => [k, 0]))
+    alertas.forEach((lista) => lista.forEach((a) => { c[a] += 1 }))
+    return c
+  }, [alertas])
+
+  // Pagos cuya observación indica que cubren más de un mes: Map(id → { meses, texto }).
+  const variosMeses = useMemo(() => {
+    const m = new Map()
+    pagos.forEach((p) => { const vm = mesesEnObservacion(p.observacion); if (vm) m.set(p.id, vm) })
+    return m
+  }, [pagos])
+
+  const filtrados = useMemo(() => {
+    const q = normalizar(busqueda.trim().replace(/^#/, ""))
+    const min = montoMin === "" ? null : Number(montoMin)
+    const max = montoMax === "" ? null : Number(montoMax)
+    const lista = pagos.filter((p) => {
+      if (q && !normalizar(`${p.cliente} ${p.concepto} ${p.categoria} ${p.observacion || ""} ${p.id}`).includes(q)) return false
+      if (min !== null && p.monto < min) return false
+      if (max !== null && p.monto > max) return false
+      if (revision === "alertas" && !alertas.has(p.id)) return false
+      if (revision === "variosMeses" && !variosMeses.has(p.id)) return false
+      if (revision === "conObservacion" && !p.observacion) return false
+      if (ALERTAS_PAGO[revision] && !(alertas.get(p.id) || []).includes(revision)) return false
+      return true
+    })
+    const signo = orden.dir === "asc" ? 1 : -1
+    const num = orden.clave === "id" || orden.clave === "monto"
+    return lista.sort((a, b) => {
+      const cmp = num ? a[orden.clave] - b[orden.clave] : String(a[orden.clave] || "").localeCompare(String(b[orden.clave] || ""))
+      return cmp * signo || b.id - a.id
+    })
+  }, [pagos, busqueda, montoMin, montoMax, revision, alertas, variosMeses, orden])
+
+  const hayFiltrosTabla = busqueda || montoMin !== "" || montoMax !== "" || revision
+  const paginas = Math.max(1, Math.ceil(filtrados.length / porPagina))
+  const paginaActual = Math.min(pagina, paginas)
+  const visibles = filtrados.slice((paginaActual - 1) * porPagina, paginaActual * porPagina)
+  const sumaEstado = (pred) => filtrados.filter(pred).reduce((t, p) => t + p.monto, 0)
+  const cobradoVista = sumaEstado((p) => p.estado === "pagado")
+  const pendienteVista = sumaEstado((p) => p.estado === "pendiente" || p.estado === "vencido")
+
+  const cambiar = (setter) => (e) => { setter(e.target.value); setPagina(1) }
+  const limpiarTabla = () => { setBusqueda(""); setMontoMin(""); setMontoMax(""); setRevision(""); setPagina(1) }
+  const ordenarPor = (clave) => {
+    setOrden((o) => (o.clave === clave ? { clave, dir: o.dir === "asc" ? "desc" : "asc" } : { clave, dir: clave === "monto" || clave === "fecha" || clave === "id" ? "desc" : "asc" }))
+    setPagina(1)
+  }
+  const descargarVista = () => {
+    const { columnas, filas } = csvPagosVista(filtrados, alertas)
+    descargarCsv("pagos_tabla", columnas, filas)
+    toast.success(`CSV de la tabla descargado (${filtrados.length} registros).`)
+  }
+
   return (
     <Tarjeta
       icon={Receipt} titulo={`Pagos · ${pagos.length} ${pagos.length === 1 ? "registro" : "registros"}`}
       exportar={<BotonesExportar id={clienteFiltrado ? "historial" : "general"} compacto {...exportarProps} />}
-      caption={clienteFiltrado ? "Descarga el historial individual del cliente filtrado." : "Descarga el reporte general con el detalle de estos pagos."}
+      caption={clienteFiltrado
+        ? "CSV/PDF de arriba: historial del cliente filtrado (usa los filtros generales). “CSV de la tabla” descarga exactamente lo que ves aquí."
+        : "CSV/PDF de arriba: reporte general con los filtros generales. “CSV de la tabla” descarga exactamente lo que ves aquí."}
     >
       {pagos.length ? (
         <>
+          {/* Alertas de auditoría: clic para filtrar */}
+          <div className="fp-alertas">
+            {Object.entries(ALERTAS_PAGO).map(([k, a]) => (
+              <button
+                key={k}
+                type="button"
+                className={`fp-alerta fp-alerta-${k}${revision === k ? " fp-alerta-activa" : ""}`}
+                disabled={!conteoAlertas[k]}
+                onClick={() => { setRevision(revision === k ? "" : k); setPagina(1) }}
+                title={a.descripcion}
+              >
+                <AlertTriangle size={13} /> {a.etiqueta} <strong>{conteoAlertas[k]}</strong>
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`fp-alerta fp-alerta-variosMeses${revision === "variosMeses" ? " fp-alerta-activa" : ""}`}
+              disabled={!variosMeses.size}
+              onClick={() => { setRevision(revision === "variosMeses" ? "" : "variosMeses"); setPagina(1) }}
+              title="Según la observación capturada, el pago cubre más de un mes (ej. “PAGO DE JULIO Y AGOSTO”)."
+            >
+              <CalendarClock size={13} /> {ETIQUETA_VARIOS_MESES} <strong>{variosMeses.size}</strong>
+            </button>
+          </div>
+
+          {/* Filtros de la tabla (inmediatos, sobre los datos ya cargados) */}
+          <div className="fp-filtros">
+            <label className="fp-buscar">
+              <Search size={15} />
+              <input type="search" placeholder="Buscar cliente, concepto, observación o folio (#123)" value={busqueda} onChange={cambiar(setBusqueda)} />
+            </label>
+            <label>Monto desde
+              <input type="number" min="0" inputMode="decimal" placeholder="$0" value={montoMin} onChange={cambiar(setMontoMin)} />
+            </label>
+            <label>hasta
+              <input type="number" min="0" inputMode="decimal" placeholder="Sin límite" value={montoMax} onChange={cambiar(setMontoMax)} />
+            </label>
+            <label>Revisión
+              <select value={revision} onChange={cambiar(setRevision)}>
+                {REVISION_OPCIONES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+              </select>
+            </label>
+            <label>Filas
+              <select value={porPagina} onChange={(e) => { setPorPagina(Number(e.target.value)); setPagina(1) }}>
+                {[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            {hayFiltrosTabla && <button type="button" className="fin-btn fin-btn-ghost" onClick={limpiarTabla}>Limpiar</button>}
+            <button type="button" className="fin-btn fin-btn-csv fp-csv-vista" onClick={descargarVista} disabled={!filtrados.length}>
+              <FileSpreadsheet size={15} /> CSV de la tabla
+            </button>
+          </div>
+
           <div className="fin-tabla-wrap">
-            <table className="fin-tabla">
+            <table className="fin-tabla fp-tabla">
               <thead>
-                <tr><th>Fecha</th><th>Cliente</th><th>Concepto</th><th>Categoría</th><th>Método</th><th>Estado</th><th className="fin-num">Monto</th></tr>
+                <tr>
+                  {COLUMNAS_PAGOS.map((c) => (
+                    <th
+                      key={c.clave}
+                      className={`fr-th-orden${c.num ? " fin-num" : ""}${orden.clave === c.clave ? " fr-th-activa" : ""}`}
+                      aria-sort={orden.clave === c.clave ? (orden.dir === "asc" ? "ascending" : "descending") : "none"}
+                    >
+                      <button type="button" onClick={() => ordenarPor(c.clave)}>
+                        {c.titulo}<span className="fr-flecha">{orden.clave === c.clave ? (orden.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+                      </button>
+                    </th>
+                  ))}
+                  <th>Alertas</th>
+                </tr>
               </thead>
               <tbody>
-                {visibles.map((p) => (
-                  <tr key={p.id}>
-                    <td>{fechaCorta(p.fecha)}</td>
-                    <td>{p.cliente}</td>
-                    <td>{p.concepto || "-"}</td>
-                    <td>{p.categoria}</td>
-                    <td>{metodoTexto(p.metodo)}</td>
-                    <td><span className={`fin-estado fin-estado-${p.estado}`}>{estadoTexto(p.estado)}</span></td>
-                    <td className="fin-num">{M(p.monto)}</td>
-                  </tr>
-                ))}
+                {visibles.map((p) => {
+                  const al = alertas.get(p.id) || []
+                  return (
+                    <tr key={p.id} className={al.some((a) => a !== "pendiente") ? "fp-fila-alerta" : ""}>
+                      <td className="fin-num fr-posicion">#{p.id}</td>
+                      <td className={al.includes("futura") ? "fp-dato-alerta" : ""}>{fechaCorta(p.fecha)}</td>
+                      <td>
+                        <span className="fr-cliente">{p.cliente}</span>
+                        <span className="fr-cliente-sub">
+                          <span className="fg-swatch" style={{ background: COLOR_TIPO_CLIENTE[p.tipo_cliente] || "#8a817c" }} />
+                          {tipoTexto(p.tipo_cliente)} · {nivelTexto(p.nivel)}{p.estatus_cliente && p.estatus_cliente !== "activo" ? " · inactivo" : ""}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="fr-cliente">{p.concepto || "-"}</span>
+                        <span className="fr-cliente-sub">{p.categoria}</span>
+                      </td>
+                      <td>{metodoTexto(p.metodo)}</td>
+                      <td><span className={`fin-estado fin-estado-${p.estado}`}>{estadoTexto(p.estado)}</span></td>
+                      <td className={`fin-num${al.includes("simbolico") ? " fp-dato-alerta" : ""}`}><strong>{M(p.monto)}</strong></td>
+                      <td className="fp-observacion">
+                        {variosMeses.has(p.id) && (
+                          <span className="fp-badge fp-alerta-variosMeses" title="El pago cubre más de un mes según la observación.">
+                            <CalendarClock size={11} /> Varios meses · {variosMeses.get(p.id).texto}
+                          </span>
+                        )}
+                        {p.observacion
+                          ? <span className="fp-observacion-texto" title={p.observacion}>{p.observacion}</span>
+                          : !variosMeses.has(p.id) && <span className="fp-sin-dato">—</span>}
+                      </td>
+                      <td>
+                        <span className="fp-badges">
+                          {al.map((a) => (
+                            <span key={a} className={`fp-badge fp-alerta-${a}`} title={ALERTAS_PAGO[a].descripcion}>{ALERTAS_PAGO[a].etiqueta}</span>
+                          ))}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+                {!visibles.length && (
+                  <tr><td colSpan={COLUMNAS_PAGOS.length + 1} className="fin-vacio">Ningún pago coincide con la búsqueda o filtros de la tabla.</td></tr>
+                )}
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={6}>Cobrado · Pendiente</td>
-                  <td className="fin-num">{M(resumen.cobrado)} · {M(resumen.pendiente)}</td>
+                  <td colSpan={6}>Cobrado {hayFiltrosTabla ? `(${filtrados.length} registros filtrados)` : ""}</td>
+                  <td className="fin-num">{M(cobradoVista)}</td>
+                  <td colSpan={2} />
                 </tr>
+                <tr>
+                  <td colSpan={6}>Pendiente / vencido</td>
+                  <td className="fin-num">{M(pendienteVista)}</td>
+                  <td colSpan={2} />
+                </tr>
+                {hayFiltrosTabla && (
+                  <tr className="fp-total-general">
+                    <td colSpan={6}>Total del periodo sin filtros de tabla · cobrado / pendiente</td>
+                    <td className="fin-num">{M(resumen.cobrado)} / {M(resumen.pendiente)}</td>
+                    <td colSpan={2} />
+                  </tr>
+                )}
               </tfoot>
             </table>
           </div>
-          {visibles.length < pagos.length && (
-            <button type="button" className="fin-btn fin-btn-ghost fin-mas" onClick={() => setPagina(pagina + 1)}>
-              Mostrar más ({pagos.length - visibles.length} restantes)
-            </button>
-          )}
+
+          <div className="fp-paginacion">
+            <span>
+              Mostrando {filtrados.length ? (paginaActual - 1) * porPagina + 1 : 0}–{Math.min(paginaActual * porPagina, filtrados.length)} de {filtrados.length}
+              {hayFiltrosTabla ? ` (de ${pagos.length} en el periodo)` : ""}
+            </span>
+            <div>
+              <button type="button" className="fin-btn fin-btn-ghost" disabled={paginaActual <= 1} onClick={() => setPagina(paginaActual - 1)}>‹ Anterior</button>
+              <span className="fp-pagina">Página {paginaActual} de {paginas}</span>
+              <button type="button" className="fin-btn fin-btn-ghost" disabled={paginaActual >= paginas} onClick={() => setPagina(paginaActual + 1)}>Siguiente ›</button>
+            </div>
+          </div>
         </>
       ) : <p className="fin-vacio">No hay pagos con los filtros aplicados.</p>}
     </Tarjeta>

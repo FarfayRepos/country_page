@@ -18,6 +18,8 @@ import descansosRoutes from "../routes/descansos.js";
 import bloqueosRoutes from "../routes/bloqueos.js";
 import metricasRoutes from "../routes/metricas.js";
 import finanzasRoutes from "../routes/finanzas.js";
+import historialRoutes from "../routes/historial.js";
+import { bloqueoPorPago, registrarBloqueosDelDia } from "./bloqueoPagos.js";
 import { enviarRecordatorios2h } from "../jobs/recordatorios.js";
 
 console.log("✅ Rutas importadas correctamente");
@@ -71,6 +73,17 @@ app.post("/api/login", async (req, res) => {
     // Para cualquier otro estado (inactivo, bloqueado, pendiente, etc.) NO se
     // devuelve sesión (sin objeto `user`), de modo que no puedan ingresar.
     if (estado === "activo") {
+      // Clientes: bloqueo automático desde el día de corte si no hay pago nuevo.
+      const bloqueo = await bloqueoPorPago(user);
+      if (bloqueo) {
+        return res.status(403).json({
+          mensaje: bloqueo.mensaje,
+          codigo: "PAGO_VENCIDO",
+          corte: bloqueo.corte,
+          estatus: user.estatus,
+        });
+      }
+
       return res.json({
         mensaje: "✅ Login correcto",
         // Token de sesión: el frontend lo envía en Authorization: Bearer <token>
@@ -127,6 +140,7 @@ app.use("/api/descansos", descansosRoutes);
 app.use("/api/bloqueos", bloqueosRoutes);
 app.use("/api/metricas", metricasRoutes);
 app.use("/api/finanzas", finanzasRoutes);
+app.use("/api/historial", historialRoutes);
 
 // ========================
 // Manejo de errores
@@ -172,6 +186,11 @@ if (process.env.DESACTIVAR_TAREAS === "1") {
   // Recordatorios ~2h antes de cada clase: ejecutar al arrancar y cada 10 minutos.
   enviarRecordatorios2h();
   setInterval(enviarRecordatorios2h, 10 * 60 * 1000);
+
+  // Bloqueos por falta de pago: registrar en historial al arrancar y cada 30 minutos
+  // (una vez por cliente y fecha de corte).
+  registrarBloqueosDelDia();
+  setInterval(registrarBloqueosDelDia, 30 * 60 * 1000);
 }
 
 // ========================

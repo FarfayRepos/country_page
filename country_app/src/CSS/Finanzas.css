@@ -1371,3 +1371,137 @@
 
 .fr-tabla-top + * { margin-top: 0; }
 .fin-card .fr-filtro-grafica + .fin-tabla-wrap { margin-top: 0.2rem; }
+
+/* =============================================
+   PAGOS: auditoría, filtros de tabla y paginación
+   ============================================= */
+.fp-alertas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.fp-alerta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fp-alerta:disabled { opacity: 0.45; cursor: default; }
+.fp-alerta strong { font-weight: 800; }
+.fp-alerta-activa { border-color: currentColor; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.8) inset; }
+
+.fp-alerta-futura { background: rgba(192, 57, 43, 0.1); color: #a5372b; }
+.fp-alerta-simbolico { background: rgba(138, 129, 124, 0.15); color: #5f5752; }
+.fp-alerta-duplicado { background: rgba(224, 164, 88, 0.2); color: #8a5a17; }
+.fp-alerta-pendiente { background: rgba(42, 123, 176, 0.12); color: #1f5f8a; }
+
+.fp-filtros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+
+.fp-filtros label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--secondary-brown);
+}
+
+.fp-filtros input,
+.fp-filtros select {
+  font-family: inherit;
+  font-size: 0.82rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: 9px;
+  border: 1px solid rgba(107, 68, 35, 0.22);
+  background: #fff;
+  color: var(--dark-brown);
+  width: 8.5rem;
+}
+
+.fp-filtros .fp-buscar {
+  flex: 1 1 260px;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.6rem;
+  border-radius: 9px;
+  border: 1px solid rgba(107, 68, 35, 0.22);
+  background: #fff;
+  color: #8a817c;
+}
+
+.fp-filtros .fp-buscar input {
+  border: none;
+  padding-left: 0;
+  width: 100%;
+  outline: none;
+  text-transform: none;
+}
+
+.fp-csv-vista { margin-left: auto; }
+
+.fp-tabla td { vertical-align: middle; }
+.fp-fila-alerta { background: rgba(224, 164, 88, 0.06); }
+.fp-dato-alerta, .fp-dato-alerta strong { color: #a5372b !important; }
+
+.fp-badges { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+
+.fp-badge {
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.fp-tabla tfoot tr + tr td { border-top: none; }
+.fp-total-general td { font-weight: 600 !important; color: var(--secondary-brown) !important; font-size: 0.74rem; }
+
+.fp-paginacion {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+  color: var(--secondary-brown);
+}
+
+.fp-paginacion > div { display: flex; align-items: center; gap: 0.5rem; }
+.fp-pagina { font-weight: 700; color: var(--dark-brown); }
+
+/* Pie de varias filas: fijo como bloque para que no se encimen */
+.fp-tabla tfoot { position: sticky; bottom: 0; z-index: 1; }
+.fp-tabla tfoot td { position: static; }
+
+/* Observación del pago y pagos que cubren varios meses */
+.fp-alerta-variosMeses { background: rgba(79, 125, 35, 0.12); color: #3d6119; }
+.fp-alerta-variosMeses svg { vertical-align: -1px; }
+.fp-observacion { min-width: 180px; max-width: 280px; }
+.fp-observacion .fp-badge { display: inline-flex; align-items: center; gap: 0.25rem; margin-bottom: 0.2rem; }
+.fp-observacion-texto {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.74rem;
+  line-height: 1.3;
+  color: var(--secondary-brown, #5f5752);
+  white-space: normal;
+}
+.fp-sin-dato { color: #b5aca6; }

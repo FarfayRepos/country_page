@@ -96,6 +96,27 @@ export const requiereReportesFinancieros = (req, res, next) => {
   return next();
 };
 
+// Únicas cuentas autorizadas a consultar el historial de cambios (bitácora).
+// Se compara sin distinguir mayúsculas ("Admin" = "admin").
+export const USUARIOS_HISTORIAL = ["admin", "nash.farfay"];
+
+/**
+ * Exige que el usuario del token esté en USUARIOS_HISTORIAL.
+ * Usar siempre después de verificarToken.
+ */
+export const requiereHistorial = (req, res, next) => {
+  if (!req.usuario) {
+    return res.status(401).json({ error: "Sesión requerida", codigo: "SIN_TOKEN" });
+  }
+  if (!USUARIOS_HISTORIAL.includes(String(req.usuario.username || "").toLowerCase())) {
+    return res.status(403).json({
+      error: "No tienes permisos para consultar el historial",
+      codigo: "SIN_PERMISO",
+    });
+  }
+  return next();
+};
+
 /**
  * Permite la acción al propio usuario o a alguien del staff. `obtenerId`
  * extrae de la petición el id del usuario afectado (por defecto req.params.id).

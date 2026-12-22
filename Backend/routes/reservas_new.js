@@ -1,6 +1,7 @@
 
 import express from 'express';
 import db from '../server/db.js';
+import { bloqueoPorPago } from '../server/bloqueoPagos.js';
 import { DateTime } from 'luxon';
 import axios from 'axios';
 
@@ -990,10 +991,16 @@ router.post('/book', async (req, res) => {
 
     // Obtener tipo de cliente temprano: propietario/renta no dependen del plazo ni del cupo.
     const [clientePlazo] = await db.query(`
-      SELECT tipo_cliente FROM usuarios WHERE id = ?
+      SELECT tipo_cliente, rol FROM usuarios WHERE id = ?
     `, [cliente_id]);
     if (clientePlazo.length === 0) {
       return res.status(404).json({ error: 'Cliente no encontrado' });
+    }
+
+    // Bloqueo automático por falta de pago (desde el día de corte).
+    const bloqueo = await bloqueoPorPago({ id: cliente_id, rol: clientePlazo[0].rol });
+    if (bloqueo) {
+      return res.status(403).json({ error: bloqueo.mensaje, codigo: 'PAGO_VENCIDO', corte: bloqueo.corte });
     }
     const tipoClienteReserva = clientePlazo[0].tipo_cliente;
     const sinLimites = tipoClienteReserva === 'propietario' || tipoClienteReserva === 'renta';

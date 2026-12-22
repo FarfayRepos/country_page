@@ -21,6 +21,8 @@ import AjusteEspacios from "./administrador/AjusteEspacios";
 import ErrorBoundary from "./ErrorBoundary";
 import InicioAnalisis from "./administrador/InicioAnalisis";
 import FinanzasAdmin from "./administrador/FinanzasAdmin";
+import HistorialAdmin from "./administrador/HistorialAdmin";
+import { puedeVerHistorial } from "../utils/historial";
 import { obtenerUsernameToken } from "../utils/sesion";
 import { USUARIOS_REPORTES_FINANCIEROS } from "../utils/finanzas";
 import logo from "../img/logo.jpeg";
@@ -29,6 +31,8 @@ const MembershipAdminDashboard = () => {
   useRoleGuard(['administrador', 'contabilidad']);
   // Finanzas solo se muestra a las cuentas autorizadas (el backend lo valida también).
   const puedeVerFinanzas = USUARIOS_REPORTES_FINANCIEROS.includes(obtenerUsernameToken());
+  // Historial de cambios: solo Admin y nash.farfay (el backend lo valida también).
+  const verHistorial = puedeVerHistorial();
 
   const [members, setMembers] = useState([])
   const [searchTerm, setSearchTerm] = useState("")
@@ -125,7 +129,7 @@ const MembershipAdminDashboard = () => {
         return {
           icon: <AlertTriangle size={14} />,
           className: 'payment-alert payment-alert-overdue',
-          title: `Pago vencido. Venció: ${status.proxima_fecha}`,
+          title: `Pago vencido el ${status.proxima_fecha}. Acceso bloqueado hasta que se registre su pago.`,
           text: 'VENCIDO'
         }
       case 'proximo_vencer':
@@ -342,7 +346,8 @@ const MembershipAdminDashboard = () => {
             const diffTime = proximaFecha - hoy;
             const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
 
-            if (diffDays < 0) {
+            // Desde el día de corte el cliente queda bloqueado (backend: bloqueoPagos.js).
+            if (diffDays <= 0) {
               estado_pago = 'vencido';
               dias_restantes = diffDays; // Negativo
             } else if (diffDays <= 7) {
@@ -1245,7 +1250,8 @@ const MembershipAdminDashboard = () => {
             { key: 'espacios', label: 'Espacios', icon: LayoutGrid },
             { key: 'metricas', label: 'Métricas', icon: BarChart3 },
             { key: 'metricascab', label: 'Métricas Caballos', icon: BarChart3 },
-            ...(puedeVerFinanzas ? [{ key: 'finanzas', label: 'Finanzas', icon: Wallet }] : [])
+            ...(puedeVerFinanzas ? [{ key: 'finanzas', label: 'Finanzas', icon: Wallet }] : []),
+            ...(verHistorial ? [{ key: 'historial', label: 'Historial', icon: History }] : [])
           ].map(tab => {
             const TabIcon = tab.icon
             return (
@@ -1733,6 +1739,14 @@ const MembershipAdminDashboard = () => {
         <div className="tab-content">
           <ErrorBoundary>
             <FinanzasAdmin />
+          </ErrorBoundary>
+        </div>
+      )}
+
+      {activeTab === "historial" && verHistorial && (
+        <div className="tab-content">
+          <ErrorBoundary>
+            <HistorialAdmin />
           </ErrorBoundary>
         </div>
       )}
