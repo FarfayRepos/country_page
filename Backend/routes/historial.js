@@ -25,14 +25,16 @@ router.get('/', async (req, res) => {
 
   const where = [];
   const params = [];
-  // `fecha` se guarda en UTC (NOW() del servidor MySQL); los filtros llegan en
-  // fecha de Cancún (UTC-5 todo el año), así que se recorren 5 horas.
-  if (fechaValida(desde)) { where.push('h.fecha >= DATE_ADD(?, INTERVAL 5 HOUR)'); params.push(`${desde} 00:00:00`); }
-  if (fechaValida(hasta)) { where.push('h.fecha < DATE_ADD(DATE_ADD(?, INTERVAL 1 DAY), INTERVAL 5 HOUR)'); params.push(`${hasta} 00:00:00`); }
+  // `fecha` se guarda con NOW() de MySQL, que ya está en hora de Cancún (time_zone -05:00).
+  if (fechaValida(desde)) { where.push('h.fecha >= ?'); params.push(`${desde} 00:00:00`); }
+  if (fechaValida(hasta)) { where.push('h.fecha < DATE_ADD(?, INTERVAL 1 DAY)'); params.push(`${hasta} 00:00:00`); }
   if (/^\d+$/.test(usuario_id || '')) { where.push('h.usuario_id = ?'); params.push(Number(usuario_id)); }
   if (usuario_id === 'sistema') where.push('h.usuario_id IS NULL');
-  if (TIPOS[tipo]) { where.push("h.accion LIKE CONCAT(?, '%')"); params.push(TIPOS[tipo]); }
   if (q && String(q).trim()) { where.push('h.accion LIKE ?'); params.push(`%${String(q).trim().slice(0, 100)}%`); }
+  // Filtros sin el tipo: para los contadores por tipo de movimiento.
+  const filtroBase = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const paramsBase = [...params];
+  if (TIPOS[tipo]) { where.push("h.accion LIKE CONCAT(?, '%')"); params.push(TIPOS[tipo]); }
   const filtro = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   try {
@@ -58,8 +60,17 @@ router.get('/', async (req, res) => {
        ORDER BY u.username`
     );
 
+    // Cuántos movimientos hay de cada tipo con los demás filtros aplicados.
+    const [porTipo] = await db.query(
+      `SELECT ${Object.keys(TIPOS).map((k) => `SUM(h.accion LIKE CONCAT(?, '%')) AS ${k}`).join(', ')}
+       FROM historial h ${filtroBase}`,
+      [...Object.values(TIPOS), ...paramsBase]
+    );
+    const conteos = Object.fromEntries(Object.keys(TIPOS).map((k) => [k, Number(porTipo[0]?.[k]) || 0]));
+
     res.json({
       total: Number(total),
+      conteos,
       pagina,
       porPagina,
       registros: registros.map((r) => ({
