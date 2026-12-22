@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react"
 import ReactDOM from "react-dom"
 import "../CSS/Contabilidad.css"
 import LogoutButton from './LogoutBoton'
-import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit, Copy, ChevronLeft, ChevronRight, Users, UserCheck, UserX, PawPrint, GraduationCap, CalendarDays, CalendarPlus, Ban, CalendarCheck, LayoutGrid, BarChart3, Home, ArrowRight, Bell, Mail, Send, Trash2, Wallet } from "lucide-react"
+import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit, Copy, ChevronLeft, ChevronRight, Users, UserCheck, UserX, PawPrint, GraduationCap, CalendarDays, CalendarPlus, Ban, CalendarCheck, LayoutGrid, BarChart3, Home, ArrowRight, Bell, Mail, Send, Trash2, Wallet, Menu, X as XIcon, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { exportarClientesPdf } from "../utils/exportarClientesPdf";
 import BotonDescargarPdf from "./BotonDescargarPdf";
 import { formatearMoneda, MONEDA } from "../utils/moneda";
@@ -85,6 +85,13 @@ const MembershipAdminDashboard = () => {
   })
   const [previewEdited, setPreviewEdited] = useState(false)
   const [activeTab, setActiveTab] = useState("inicio")
+  // Barra lateral desplegable: contraída a íconos en escritorio (se recuerda en
+  // este navegador) y menú que se abre/cierra en pantallas pequeñas.
+  const [sidebarColapsada, setSidebarColapsada] = useState(() => localStorage.getItem("admin_sidebar_colapsada") === "1")
+  const [menuMovilAbierto, setMenuMovilAbierto] = useState(false)
+  useEffect(() => {
+    localStorage.setItem("admin_sidebar_colapsada", sidebarColapsada ? "1" : "0")
+  }, [sidebarColapsada])
   // Edición de correo y reenvío de credenciales
   const [emailModalOpen, setEmailModalOpen] = useState(false)
   const [emailMember, setEmailMember] = useState(null)
@@ -1202,15 +1209,27 @@ const MembershipAdminDashboard = () => {
   const renderPortal = (node) => ReactDOM.createPortal(node, document.body)
 
   return (
-    <div className="dashboard-container admin-layout">
+    <div className={`dashboard-container admin-layout${sidebarColapsada ? ' admin-layout-colapsado' : ''}`}>
       {/* SIDEBAR DE NAVEGACIÓN */}
-      <aside className="admin-sidebar" ref={tabsRef}>
+      <aside
+        className={`admin-sidebar${sidebarColapsada ? ' admin-sidebar-colapsada' : ''}${menuMovilAbierto ? ' admin-sidebar-movil-abierta' : ''}`}
+        ref={tabsRef}
+      >
         <div className="admin-sidebar-brand">
           <div className="admin-sidebar-logo"><img src={logo} alt="El Refugio" className="admin-sidebar-logo-img" /></div>
           <div className="admin-sidebar-brand-text">
             <span className="admin-sidebar-brand-name">El Refugio</span>
             <span className="admin-sidebar-brand-role">Administración</span>
           </div>
+          <button
+            type="button"
+            className="admin-sidebar-toggle-movil"
+            onClick={() => setMenuMovilAbierto((v) => !v)}
+            aria-label={menuMovilAbierto ? 'Cerrar menú' : 'Abrir menú'}
+            aria-expanded={menuMovilAbierto}
+          >
+            {menuMovilAbierto ? <XIcon size={22} /> : <Menu size={22} />}
+          </button>
         </div>
 
         <nav className="admin-sidebar-nav">
@@ -1233,7 +1252,8 @@ const MembershipAdminDashboard = () => {
               <button
                 key={tab.key}
                 className={activeTab === tab.key ? 'admin-nav-item admin-nav-item-active' : 'admin-nav-item'}
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => { setActiveTab(tab.key); setMenuMovilAbierto(false) }}
+                title={sidebarColapsada ? tab.label : undefined}
               >
                 <TabIcon size={18} className="admin-nav-icon" />
                 <span className="admin-nav-label">{tab.label}</span>
@@ -1242,11 +1262,22 @@ const MembershipAdminDashboard = () => {
           })}
         </nav>
 
+        <button
+          type="button"
+          className="admin-sidebar-toggle"
+          onClick={() => setSidebarColapsada((v) => !v)}
+          title={sidebarColapsada ? 'Expandir menú' : 'Contraer menú'}
+          aria-label={sidebarColapsada ? 'Expandir menú' : 'Contraer menú'}
+        >
+          {sidebarColapsada ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          <span className="admin-nav-label">Contraer menú</span>
+        </button>
+
         {currentUser && (
           <div className="admin-sidebar-footer">
             <LogoutButton
               userName={currentUser.nombre || 'Admin'}
-              showUserName={true}
+              showUserName={!sidebarColapsada}
             />
           </div>
         )}

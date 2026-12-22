@@ -128,6 +128,7 @@
   max-height: 100vh;
   box-shadow: 4px 0 24px rgba(74, 44, 23, 0.18);
   z-index: 50;
+  transition: width 0.22s ease, padding 0.22s ease;
 }
 
 .admin-sidebar-brand {
@@ -234,9 +235,7 @@
 }
 
 .admin-sidebar-footer {
-  margin-top: auto;
-  padding-top: 1rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  padding-top: 0.6rem;
 }
 
 /* ---- ÁREA PRINCIPAL ---- */
@@ -247,6 +246,95 @@
   padding: 1.6rem 2rem 2.5rem;
   background: linear-gradient(160deg, #faf8f3 0%, var(--cream) 100%);
   min-height: 100vh;
+  transition: margin-left 0.22s ease;
+}
+
+/* ---- SIDEBAR DESPLEGABLE ---- */
+/* Botón "Contraer menú" al pie de la barra (escritorio) */
+.admin-sidebar-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.7);
+  font-family: var(--font-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease;
+}
+
+.admin-sidebar-toggle:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.admin-sidebar-toggle-movil {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.85);
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+.admin-sidebar-toggle-movil:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.admin-sidebar-toggle-movil {
+  display: none;
+}
+
+/* Contraída: solo íconos */
+.admin-sidebar.admin-sidebar-colapsada {
+  width: 76px;
+  padding-left: 0.6rem;
+  padding-right: 0.6rem;
+}
+
+.admin-sidebar-colapsada .admin-sidebar-brand {
+  flex-direction: column;
+  padding: 0.2rem 0 1rem;
+  gap: 0.6rem;
+}
+
+.admin-sidebar-colapsada .admin-sidebar-brand-text,
+.admin-sidebar-colapsada .admin-nav-label,
+.admin-sidebar-colapsada .admin-sidebar-footer button span {
+  display: none;
+}
+
+.admin-sidebar-colapsada .admin-sidebar-toggle {
+  justify-content: center;
+  padding: 0.6rem 0;
+}
+
+.admin-sidebar-colapsada .admin-nav-item {
+  justify-content: center;
+  padding: 0.7rem 0;
+}
+
+.admin-sidebar-colapsada .admin-sidebar-footer > div {
+  justify-content: center;
+}
+
+.admin-layout-colapsado .admin-main {
+  margin-left: 76px;
 }
 
 .admin-topbar {
@@ -1134,20 +1222,59 @@
     padding-right: 0.85rem;
   }
 
+  /* En pantallas pequeñas el menú se despliega con el botón ☰ */
   .admin-sidebar-nav {
-    flex-direction: row;
+    display: none;
+    flex-direction: column;
     flex: 1 1 100%;
     order: 3;
-    overflow-x: auto;
-    overflow-y: hidden;
-    gap: 0.3rem;
-    padding-bottom: 0.2rem;
+    gap: 0.2rem;
+    max-height: 65vh;
+    overflow-y: auto;
+    padding-top: 0.5rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .admin-sidebar-movil-abierta .admin-sidebar-nav {
+    display: flex;
   }
 
   .admin-nav-item {
-    flex-shrink: 0;
-    width: auto;
-    padding: 0.55rem 0.8rem;
+    width: 100%;
+    padding: 0.6rem 0.8rem;
+  }
+
+  .admin-sidebar-toggle {
+    display: none;
+  }
+
+  .admin-sidebar-toggle-movil {
+    display: flex;
+  }
+
+  /* En móvil la opción "contraída" de escritorio no aplica */
+  .admin-sidebar.admin-sidebar-colapsada {
+    width: 100%;
+    padding: 0.85rem 1rem;
+  }
+
+  .admin-sidebar-colapsada .admin-sidebar-brand {
+    flex-direction: row;
+  }
+
+  .admin-sidebar-colapsada .admin-sidebar-brand-text,
+  .admin-sidebar-colapsada .admin-nav-label,
+  .admin-sidebar-colapsada .admin-sidebar-footer button span {
+    display: initial;
+  }
+
+  .admin-sidebar-colapsada .admin-nav-item {
+    justify-content: flex-start;
+    padding: 0.6rem 0.8rem;
+  }
+
+  .admin-layout-colapsado .admin-main {
+    margin-left: 0;
   }
 
   .admin-sidebar-footer {
@@ -1168,13 +1295,6 @@
 }
 
 @media (max-width: 560px) {
-  .admin-nav-label {
-    display: none;
-  }
-
-  .admin-nav-item {
-    padding: 0.55rem 0.7rem;
-  }
 
   .admin-topbar {
     flex-direction: column;
