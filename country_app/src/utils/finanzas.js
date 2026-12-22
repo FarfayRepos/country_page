@@ -57,6 +57,28 @@ export const estadoTexto = (e) => etiqueta(ESTADOS_PAGO, e);
 export const estatusTexto = (e) => (e === "activo" ? "Activo" : e ? "Inactivo" : "-");
 export const pct = (parte, total) => (total ? `${((parte / total) * 100).toFixed(1)}%` : "0%");
 
+// ---------- Gráficas ----------
+// Colores de las gráficas, validados para daltonismo:
+//   cobrado #9c4f1c · pendiente #e0a458 · tercer color #2a7bb0
+export const COLOR_COBRADO = "#9c4f1c"
+export const COLOR_PENDIENTE = "#e0a458"
+// Cada método conserva siempre su color, aunque un filtro oculte otros.
+// Pagos de mensualidad por debajo de este monto se consideran simbólicos
+export const MONTO_MINIMO_PRECIO = 100;
+// Orden fijo de los tipos en gráficas y tablas ("" = sin tipo asignado)
+export const ORDEN_TIPOS = ["general", "propietario", "renta", ""];
+// Colores propios de los tipos de cliente (distintos de los de método de pago)
+export const COLOR_TIPO_CLIENTE = { general: "#4f7d23", propietario: "#8f4bb8", renta: "#d94f70" };
+export const COLOR_METODO = { transferencia: "#9c4f1c", efectivo: "#e0a458", link_pago: "#2a7bb0" }
+
+/** "$2.8 M", "$250 k", "$900" — solo para ejes y etiquetas cortas. */
+export const monedaCorta = (v) => {
+  const n = Number(v) || 0
+  if (Math.abs(n) >= 1e6) return `$${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "")} M`
+  if (Math.abs(n) >= 1e3) return `$${Math.round(n / 1e3)} k`
+  return `$${Math.round(n)}`
+}
+
 // ---------- Periodo ----------
 
 const iso = (d) =>
@@ -176,23 +198,76 @@ export function calcularResumen(pagos = [], cuentas = []) {
   pagos.forEach((p) => {
     if (!p.fecha) return;
     const k = p.fecha.slice(0, 7);
-    if (!meses.has(k)) meses.set(k, { mes: k, etiqueta: mesEtiqueta(k), cobrado: 0, pendiente: 0, pagos: 0, clientes: new Set() });
+    if (!meses.has(k)) meses.set(k, { mes: k, etiqueta: mesEtiqueta(k), cobrado: 0, pendiente: 0, pagos: 0, clientes: new Set(), tipos: {} });
     const m = meses.get(k);
     if (p.estado === "pagado") {
       m.cobrado += p.monto;
       m.pagos += 1;
       m.clientes.add(p.cliente_id);
+      const t = p.tipo_cliente || "";
+      if (!m.tipos[t]) m.tipos[t] = { clientes: new Set(), pagos: 0, cobrado: 0 };
+      m.tipos[t].clientes.add(p.cliente_id);
+      m.tipos[t].pagos += 1;
+      m.tipos[t].cobrado += p.monto;
     } else if (p.estado === "pendiente" || p.estado === "vencido") {
       m.pendiente += p.monto;
     }
   });
   const porMes = [...meses.values()]
     .sort((a, b) => a.mes.localeCompare(b.mes))
-    .map((m) => ({ ...m, cobrado: Math.round(m.cobrado * 100) / 100, pendiente: Math.round(m.pendiente * 100) / 100, clientes: m.clientes.size }));
+    .map((m) => ({
+      ...m,
+      cobrado: Math.round(m.cobrado * 100) / 100,
+      pendiente: Math.round(m.pendiente * 100) / 100,
+      clientes: m.clientes.size,
+      // Clientes, pagos y monto de cada tipo de cliente en el mes
+      tipos: Object.fromEntries(Object.entries(m.tipos).map(([t, v]) => [t, { clientes: v.clientes.size, pagos: v.pagos, cobrado: Math.round(v.cobrado * 100) / 100 }])),
+    }));
 
   const porConcepto = [...agrupar(cobrados, (p) => p.categoria)]
     .map(([concepto, lista]) => ({ concepto, pagos: lista.length, cobrado: suma(lista) }))
     .sort((a, b) => b.cobrado - a.cobrado);
+
+  // Por tipo de cliente: monto, pagos y clientes distintos que pagaron
+  const porTipoCliente = [...agrupar(cobrados, (p) => p.tipo_cliente || "")]
+    .map(([tipo, lista]) => ({
+      tipo,
+      pagos: lista.length,
+      cobrado: suma(lista),
+      clientes: new Set(lista.map((p) => p.cliente_id)).size,
+      // Cómo paga este tipo de cliente (método de pago)
+      metodos: [...agrupar(lista, (p) => p.metodo)]
+        .map(([metodo, l]) => ({ metodo, pagos: l.length, cobrado: suma(l) }))
+        .sort((a, b) => b.cobrado - a.cobrado),
+    }))
+    .sort((a, b) => b.cobrado - a.cobrado);
+
+  // Precio por tipo de cliente: se toma de los pagos de mensualidad cobrados.
+  // Montos menores a MONTO_MINIMO_PRECIO ($1, etc.) son registros simbólicos y no cuentan.
+  const mensualidades = cobrados.filter((p) => p.categoria === "Mensualidad");
+  const preciosPorTipo = [...agrupar(mensualidades, (p) => p.tipo_cliente || "")]
+    .map(([tipo, lista]) => {
+      const validas = lista.filter((p) => p.monto >= MONTO_MINIMO_PRECIO);
+      const conteo = new Map();
+      validas.forEach((p) => conteo.set(p.monto, (conteo.get(p.monto) || 0) + 1));
+      const precios = [...conteo]
+        .map(([precio, pagos]) => ({ precio, pagos }))
+        .sort((a, b) => b.pagos - a.pagos || b.precio - a.precio);
+      const montos = validas.map((p) => p.monto);
+      return {
+        tipo,
+        mensualidades: validas.length,
+        excluidas: lista.length - validas.length,
+        clientes: new Set(validas.map((p) => p.cliente_id)).size,
+        comun: precios[0] || null,
+        precios,
+        promedio: validas.length ? Math.round((suma(validas) / validas.length) * 100) / 100 : 0,
+        minimo: montos.length ? Math.min(...montos) : 0,
+        maximo: montos.length ? Math.max(...montos) : 0,
+      };
+    })
+    .filter((t) => t.mensualidades > 0)
+    .sort((a, b) => ORDEN_TIPOS.indexOf(a.tipo) - ORDEN_TIPOS.indexOf(b.tipo));
 
   const porMetodo = [...agrupar(cobrados, (p) => p.metodo)]
     .map(([metodo, lista]) => ({ metodo, pagos: lista.length, cobrado: suma(lista) }))
@@ -214,6 +289,12 @@ export function calcularResumen(pagos = [], cuentas = []) {
         cobrado: suma(pagados),
         pendiente: suma(lista.filter((p) => p.estado === "pendiente" || p.estado === "vencido")),
         ultimo_pago: pagados.reduce((max, p) => (p.fecha > max ? p.fecha : max), ""),
+        // Meses distintos con pago en el periodo y monto promedio por mes
+        meses: new Set(pagados.map((p) => p.fecha.slice(0, 7))).size,
+        promedioMensual: (() => {
+          const n = new Set(pagados.map((p) => p.fecha.slice(0, 7))).size;
+          return n ? Math.round((suma(pagados) / n) * 100) / 100 : 0;
+        })(),
         cuenta: cuentaDe.get(clienteId) || null,
       };
     })
@@ -234,6 +315,8 @@ export function calcularResumen(pagos = [], cuentas = []) {
     porMes,
     porConcepto,
     porMetodo,
+    porTipoCliente,
+    preciosPorTipo,
     porCliente,
     porCobrar,
     vencidos,
@@ -251,6 +334,75 @@ export const indicadores = (r) => [
   { clave: "vencidos", etiqueta: "Mensualidades vencidas hoy", valor: String(r.vencidos.length) },
 ];
 
+// ---------- Rachas: meses seguidos pagando sin fallar ----------
+
+const mesAnterior = (yyyyMm) => {
+  const [a, m] = yyyyMm.split("-").map(Number);
+  const d = new Date(a, m - 2, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
+export const textoMes = (yyyyMm) => {
+  if (!yyyyMm) return "-";
+  const [a, m] = yyyyMm.split("-").map(Number);
+  return `${MESES[m - 1]} ${a}`;
+};
+
+/** Primer mes (de todo el historial) en que el cliente registró un pago. */
+export const pagaDesde = (mesesPagados, clienteId) => mesesPagados?.[clienteId]?.[0] || mesesPagados?.[String(clienteId)]?.[0] || "";
+
+/**
+ * Clientes que llevan meses seguidos pagando (según la fecha de pago).
+ * - Filtro "Mes": clientes que pagaron ese mes, con los meses seguidos que
+ *   llevan hasta él (lista completa).
+ * - Otros periodos: racha actual hasta el mes final del periodo (o el mes en
+ *   curso). Si aún no pagan el mes en curso, se cuenta hasta el mes anterior.
+ * `tipo` filtra por tipo de cliente ("" = todos).
+ */
+export function calcularRachas({ mesesPagados = {}, montosMes = {}, cuentas = [], filtros, hoy, tipo = "" }) {
+  const mesHoy = hoy.slice(0, 7);
+  const porMes = filtros.periodo === "mes";
+  const { desde, hasta } = rangoDelPeriodo(filtros, hoy);
+  const finPeriodo = hasta ? hasta.slice(0, 7) : mesHoy;
+  const mesRef = porMes ? desde.slice(0, 7) : (finPeriodo < mesHoy ? finPeriodo : mesHoy);
+  const info = new Map(cuentas.map((c) => [String(c.cliente_id), c]));
+
+  const lista = [];
+  Object.entries(mesesPagados).forEach(([id, meses]) => {
+    const c = info.get(String(id));
+    if (!c || (tipo && (c.tipo_cliente || "") !== tipo)) return;
+    const pagados = new Set(meses);
+    let fin = mesRef;
+    if (!pagados.has(fin)) {
+      if (porMes) return;
+      fin = mesAnterior(mesRef);
+      if (!pagados.has(fin)) return;
+    }
+    let n = 0;
+    let inicio = fin;
+    let totalRacha = 0;
+    for (let m = fin; pagados.has(m); m = mesAnterior(m)) {
+      n += 1;
+      inicio = m;
+      totalRacha += montosMes[id]?.[m] || 0;
+    }
+    lista.push({
+      cliente_id: c.cliente_id,
+      cliente: c.cliente,
+      tipo_cliente: c.tipo_cliente,
+      nivel: c.nivel,
+      meses: n,
+      desde: inicio,
+      hasta: fin,
+      pagaDesde: meses[0],
+      totalRacha: Math.round(totalRacha * 100) / 100,
+      promedioMensual: Math.round((totalRacha / n) * 100) / 100,
+      pagoMesRef: fin === mesRef,
+    });
+  });
+  lista.sort((a, b) => b.meses - a.meses || a.cliente.localeCompare(b.cliente));
+  return { modo: porMes ? "mes" : "top", mesRef, lista };
+}
+
 // ---------- Reportes ----------
 // Cada reporte arma su CSV y su PDF a partir de `datos`:
 // { pagos, cuentas, resumen, filtros, catalogos, hoy }
@@ -260,7 +412,10 @@ const M = (v) => formatearMoneda(v, "$0 MXN");
 const encabezadoPdf = (datos, titulo) => ({
   titulo,
   periodo: textoPeriodo(datos.filtros, datos.hoy),
-  filtros: filtrosActivos(datos.filtros, datos.catalogos).map((x) => `${x.etiqueta}: ${x.valor}`),
+  filtros: [
+    ...filtrosActivos(datos.filtros, datos.catalogos).map((x) => `${x.etiqueta}: ${x.valor}`),
+    ...(datos.tipoLocal !== undefined && datos.tipoLocal !== "" && datos.usaTipoLocal ? [`Tipo de cliente (gráfica): ${tipoTexto(datos.tipoLocal)}`] : []),
+  ],
   indicadores: indicadores(datos.resumen).map(({ etiqueta: e, valor }) => ({ etiqueta: e, valor })),
   vacio: "No hay registros con los filtros aplicados.",
 });
@@ -295,6 +450,14 @@ const COL = {
     { titulo: "% del total", ancho: 34, align: "center" },
     { titulo: "Ticket promedio", align: "right" },
   ],
+  tipos: [
+    { titulo: "Tipo de cliente", ancho: 55 },
+    { titulo: "Clientes", ancho: 28, align: "center" },
+    { titulo: "Pagos", ancho: 28, align: "center" },
+    { titulo: "Cobrado", ancho: 50, align: "right" },
+    { titulo: "% del total", ancho: 32, align: "center" },
+    { titulo: "Ticket promedio", align: "right" },
+  ],
   metodos: [
     { titulo: "Método de pago", ancho: 70 },
     { titulo: "Pagos", ancho: 28, align: "center" },
@@ -317,6 +480,14 @@ const filasPagosPdf = (lista) =>
 const filasMesesPdf = (r) => r.porMes.map((m) => [m.etiqueta, m.pagos, m.clientes, M(m.cobrado), M(m.pendiente)]);
 const filasConceptosPdf = (r) =>
   r.porConcepto.map((c) => [c.concepto, c.pagos, M(c.cobrado), pct(c.cobrado, r.cobrado), M(c.pagos ? c.cobrado / c.pagos : 0)]);
+const tipoClienteTexto = (t) => (t ? tipoTexto(t) : "Sin tipo asignado");
+// Tipos con al menos un pago en el periodo, en el orden fijo
+const tiposPresentes = (r, tipoLocal = "") =>
+  ORDEN_TIPOS.filter((t) => r.porMes.some((m) => m.tipos[t]) && (!tipoLocal || t === tipoLocal));
+// Totales del mes sumando solo los tipos elegidos
+const totalTipos = (m, tipos, campo) => tipos.reduce((t, x) => t + (m.tipos[x]?.[campo] || 0), 0);
+const filasTiposPdf = (r) =>
+  r.porTipoCliente.map((t) => [tipoClienteTexto(t.tipo), t.clientes, t.pagos, M(t.cobrado), pct(t.cobrado, r.cobrado), M(t.pagos ? t.cobrado / t.pagos : 0)]);
 const filasMetodosPdf = (r) => r.porMetodo.map((m) => [metodoTexto(m.metodo), m.pagos, M(m.cobrado), pct(m.cobrado, r.cobrado)]);
 const filasClientesPdf = (lista) =>
   lista.map((c) => [c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), c.pagos, M(c.cobrado), M(c.pendiente), fechaCorta(c.ultimo_pago)]);
@@ -373,6 +544,96 @@ export const REPORTES = [
         pie: { texto: "Total", columna: 3, valor: M(d.resumen.cobrado) },
       }],
     }),
+  },
+  {
+    id: "clientesmes",
+    titulo: "Clientes que pagan cada mes",
+    descripcion: "Cuántos clientes pagaron cada mes, separados por tipo de cliente, con sus pagos y montos.",
+    csvTitulo: "Clientes que pagan por mes y tipo",
+    csv: (d) => {
+      const tipos = tiposPresentes(d.resumen, d.tipoLocal);
+      return {
+        archivo: archivoBase("clientes_por_mes", d),
+        columnas: ["Mes", "Clientes que pagaron", ...tipos.flatMap((t) => [`Clientes ${tipoClienteTexto(t)}`, `Pagos ${tipoClienteTexto(t)}`, `Cobrado ${tipoClienteTexto(t)} (MXN)`]), "Pagos cobrados", "Cobrado total (MXN)"],
+        filas: d.resumen.porMes.map((m) => [
+          m.mes, totalTipos(m, tipos, "clientes"),
+          ...tipos.flatMap((t) => [m.tipos[t]?.clientes || 0, m.tipos[t]?.pagos || 0, numeroCsv(m.tipos[t]?.cobrado || 0)]),
+          totalTipos(m, tipos, "pagos"), numeroCsv(totalTipos(m, tipos, "cobrado")),
+        ]),
+      };
+    },
+    pdf: (d) => {
+      const tipos = tiposPresentes(d.resumen, d.tipoLocal);
+      const r = d.resumen;
+      const ancho = Math.floor(150 / (tipos.length + 1));
+      const cobradoTipos = r.porMes.reduce((t, m) => t + totalTipos(m, tipos, "cobrado"), 0);
+      const clientesTipos = d.tipoLocal ? (r.porTipoCliente.find((t) => t.tipo === d.tipoLocal)?.clientes || 0) : r.clientesPagaron;
+      return {
+        ...encabezadoPdf({ ...d, usaTipoLocal: true }, "Clientes que pagan cada mes"),
+        conteo: plural(r.porMes.length, "mes", "meses"),
+        archivo: archivoBase("reporte_clientes_por_mes", d),
+        secciones: [
+          {
+            titulo: "Clientes que pagaron, por tipo de cliente",
+            columnas: [
+              { titulo: "Mes", ancho: 32 },
+              ...tipos.map((t) => ({ titulo: tipoClienteTexto(t), ancho, align: "center" })),
+              { titulo: "Total clientes", ancho, align: "center" },
+              { titulo: "Pagos", align: "center" },
+            ],
+            filas: r.porMes.map((m) => [m.etiqueta, ...tipos.map((t) => m.tipos[t]?.clientes || 0), totalTipos(m, tipos, "clientes"), totalTipos(m, tipos, "pagos")]),
+            numerar: false,
+            pie: { texto: "Clientes distintos en el periodo", columna: tipos.length + 1, valor: String(clientesTipos) },
+          },
+          {
+            titulo: "Monto cobrado por tipo de cliente",
+            columnas: [
+              { titulo: "Mes", ancho: 32 },
+              ...tipos.map((t) => ({ titulo: tipoClienteTexto(t), ancho, align: "right" })),
+              { titulo: "Total cobrado", align: "right" },
+            ],
+            filas: r.porMes.map((m) => [m.etiqueta, ...tipos.map((t) => M(m.tipos[t]?.cobrado || 0)), M(totalTipos(m, tipos, "cobrado"))]),
+            numerar: false,
+            pie: { texto: "Total", columna: tipos.length + 1, valor: M(cobradoTipos) },
+          },
+        ],
+      };
+    },
+  },
+  {
+    id: "constantes",
+    titulo: "Clientes que no han fallado ningún mes",
+    descripcion: "Clientes con meses seguidos pagando. Con el filtro Mes: quienes pagaron ese mes; con otros periodos: rachas actuales.",
+    csvTitulo: "Clientes con meses seguidos pagando",
+    csv: (d) => ({
+      archivo: archivoBase(d.rachas.modo === "mes" ? "clientes_sin_fallar_mes" : "clientes_constantes", d),
+      columnas: ["Cliente", "Tipo de cliente", "Nivel", "Paga desde (primer pago)", "Meses seguidos pagando", "Racha desde (mes)", "Hasta (mes)", "Promedio por mes (MXN)", "Total en la racha (MXN)", "Pagó el mes de referencia"],
+      filas: d.rachas.lista.map((x) => [x.cliente, tipoTexto(x.tipo_cliente), nivelTexto(x.nivel), x.pagaDesde, x.meses, x.desde, x.hasta, numeroCsv(x.promedioMensual), numeroCsv(x.totalRacha), x.pagoMesRef ? "Sí" : "Aún no"]),
+    }),
+    pdf: (d) => {
+      const { modo, mesRef, lista } = d.rachas;
+      const titulo = modo === "mes" ? `Clientes que pagaron ${textoMes(mesRef)} sin fallar` : "Clientes que no han fallado ningún mes";
+      return {
+        ...encabezadoPdf({ ...d, usaTipoLocal: true }, titulo),
+        conteo: plural(lista.length, "cliente"),
+        archivo: archivoBase(modo === "mes" ? "reporte_clientes_sin_fallar_mes" : "reporte_clientes_constantes", d),
+        secciones: [{
+          titulo: modo === "mes"
+            ? `Meses seguidos pagando hasta ${textoMes(mesRef)}`
+            : `Racha actual de meses seguidos pagando (hasta ${textoMes(mesRef)})`,
+          columnas: [
+            { titulo: "Cliente", ancho: 64 },
+            { titulo: "Tipo", ancho: 26 },
+            { titulo: "Paga desde", ancho: 32, align: "center" },
+            { titulo: "Meses seguidos", ancho: 26, align: "center" },
+            { titulo: "Racha desde", ancho: 32, align: "center" },
+            { titulo: "Por mes", ancho: 36, align: "right" },
+            { titulo: "Total racha", align: "right" },
+          ],
+          filas: lista.map((x) => [x.cliente, tipoTexto(x.tipo_cliente), textoMes(x.pagaDesde), x.meses, textoMes(x.desde), M(x.promedioMensual), M(x.totalRacha)]),
+        }],
+      };
+    },
   },
   {
     id: "clientes",
@@ -487,9 +748,10 @@ export const REPORTES = [
     csvTitulo: "Clientes con mayor contribución",
     csv: (d) => ({
       archivo: archivoBase("top_clientes", d),
-      columnas: ["Posición", "Cliente", "Nivel", "Tipo de cliente", "Pagos cobrados", "Cobrado (MXN)", "% del total"],
+      columnas: ["Posición", "Cliente", "Nivel", "Tipo de cliente", "Paga desde (primer pago)", "Pagos cobrados", "Meses con pago", "Promedio por mes (MXN)", "Cobrado (MXN)", "% del total"],
       filas: d.resumen.porCliente.filter((c) => c.cobrado > 0).slice(0, TOP_CLIENTES).map((c, i) => [
-        i + 1, c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), c.pagos, numeroCsv(c.cobrado),
+        i + 1, c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), pagaDesde(d.mesesPagados, c.cliente_id),
+        c.pagos, c.meses, numeroCsv(c.promedioMensual), numeroCsv(c.cobrado),
         d.resumen.cobrado ? Math.round((c.cobrado / d.resumen.cobrado) * 1000) / 10 : 0,
       ]),
     }),
@@ -503,11 +765,12 @@ export const REPORTES = [
         secciones: [{
           titulo: `Top ${top.length} clientes por ingresos cobrados`,
           columnas: [
-            { titulo: "Cliente", ancho: 70 }, { titulo: "Nivel", ancho: 30 }, { titulo: "Tipo", ancho: 30 },
-            { titulo: "Pagos", ancho: 22, align: "center" }, { titulo: "Cobrado", ancho: 46, align: "right" }, { titulo: "% del total", align: "center" },
+            { titulo: "Cliente", ancho: 64 }, { titulo: "Tipo", ancho: 26 }, { titulo: "Paga desde", ancho: 32, align: "center" },
+            { titulo: "Meses", ancho: 18, align: "center" }, { titulo: "Por mes", ancho: 38, align: "right" },
+            { titulo: "Cobrado", ancho: 42, align: "right" }, { titulo: "% del total", align: "center" },
           ],
-          filas: top.map((c) => [c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), c.pagos, M(c.cobrado), pct(c.cobrado, d.resumen.cobrado)]),
-          pie: { texto: `Subtotal top ${top.length} (${pct(sumaTop, d.resumen.cobrado)} del total ${M(d.resumen.cobrado)})`, columna: 4, valor: M(sumaTop) },
+          filas: top.map((c) => [c.cliente, tipoTexto(c.tipo_cliente), textoMes(pagaDesde(d.mesesPagados, c.cliente_id)), c.meses, M(c.promedioMensual), M(c.cobrado), pct(c.cobrado, d.resumen.cobrado)]),
+          pie: { texto: `Subtotal top ${top.length} (${pct(sumaTop, d.resumen.cobrado)} del total ${M(d.resumen.cobrado)})`, columna: 5, valor: M(sumaTop) },
         }],
       };
     },
@@ -535,6 +798,106 @@ export const REPORTES = [
         pie: { texto: "Total", columna: 2, valor: M(d.resumen.cobrado) },
       }],
     }),
+  },
+  {
+    id: "tipos",
+    titulo: "Ingresos por tipo de cliente y tipo de pago",
+    descripcion: "Qué tipo de cliente paga más (general, propietario, renta) y con qué método paga cada uno.",
+    csvTitulo: "Ingresos por tipo de cliente y método",
+    csv: (d) => {
+      const metodos = Object.keys(METODOS);
+      const de = (t, m) => t.metodos.find((x) => x.metodo === m)?.cobrado || 0;
+      return {
+        archivo: archivoBase("ingresos_por_tipo_cliente", d),
+        columnas: ["Tipo de cliente", "Clientes que pagaron", "Pagos cobrados", "Cobrado (MXN)", "% del total", "Ticket promedio (MXN)", ...metodos.map((m) => `${metodoTexto(m)} (MXN)`)],
+        filas: d.resumen.porTipoCliente.map((t) => [
+          tipoClienteTexto(t.tipo), t.clientes, t.pagos, numeroCsv(t.cobrado),
+          d.resumen.cobrado ? Math.round((t.cobrado / d.resumen.cobrado) * 1000) / 10 : 0,
+          numeroCsv(t.pagos ? t.cobrado / t.pagos : 0),
+          ...metodos.map((m) => numeroCsv(de(t, m))),
+        ]),
+      };
+    },
+    pdf: (d) => {
+      const r = d.resumen;
+      const metodos = Object.keys(METODOS);
+      const de = (t, m) => t.metodos.find((x) => x.metodo === m)?.cobrado || 0;
+      return {
+        ...encabezadoPdf(d, "Ingresos por tipo de cliente y tipo de pago"),
+        conteo: plural(r.porTipoCliente.length, "tipo"),
+        archivo: archivoBase("reporte_ingresos_por_tipo_cliente", d),
+        secciones: [
+          {
+            titulo: "Ingresos por tipo de cliente", columnas: COL.tipos, filas: filasTiposPdf(r), numerar: false,
+            pie: { texto: "Total", columna: 3, valor: M(r.cobrado) },
+          },
+          {
+            titulo: "Método de pago de cada tipo de cliente",
+            columnas: [
+              { titulo: "Tipo de cliente", ancho: 55 },
+              ...metodos.map((m) => ({ titulo: metodoTexto(m), ancho: 52, align: "right" })),
+              { titulo: "Total", align: "right" },
+            ],
+            filas: r.porTipoCliente.map((t) => [tipoClienteTexto(t.tipo), ...metodos.map((m) => M(de(t, m))), M(t.cobrado)]),
+            numerar: false,
+            pie: { texto: "Total", columna: metodos.length + 1, valor: M(r.cobrado) },
+          },
+        ],
+      };
+    },
+  },
+  {
+    id: "precios",
+    titulo: "Precio por tipo de cliente",
+    descripcion: "Precio de mensualidad más común de cada tipo de cliente, otros precios, promedio y rango.",
+    csvTitulo: "Precios de mensualidad por tipo de cliente",
+    csv: (d) => ({
+      archivo: archivoBase("precios_por_tipo_cliente", d),
+      columnas: ["Tipo de cliente", "Precio (MXN)", "Mensualidades con este precio", "% de las mensualidades del tipo", "Es el precio más común", "Promedio del tipo (MXN)", "Mínimo (MXN)", "Máximo (MXN)"],
+      filas: d.resumen.preciosPorTipo.flatMap((t) => t.precios.map((x, i) => [
+        tipoClienteTexto(t.tipo), numeroCsv(x.precio), x.pagos,
+        t.mensualidades ? Math.round((x.pagos / t.mensualidades) * 1000) / 10 : 0,
+        i === 0 ? "Sí" : "No", numeroCsv(t.promedio), numeroCsv(t.minimo), numeroCsv(t.maximo),
+      ])),
+    }),
+    pdf: (d) => {
+      const r = d.resumen;
+      return {
+        ...encabezadoPdf(d, "Precio por tipo de cliente"),
+        conteo: plural(r.preciosPorTipo.length, "tipo"),
+        archivo: archivoBase("reporte_precios_por_tipo_cliente", d),
+        secciones: [
+          {
+            titulo: `Precio de mensualidad por tipo de cliente (sin montos menores a ${M(MONTO_MINIMO_PRECIO)})`,
+            columnas: [
+              { titulo: "Tipo de cliente", ancho: 40 },
+              { titulo: "Precio más común", ancho: 38, align: "right" },
+              { titulo: "% mensualidades", ancho: 30, align: "center" },
+              { titulo: "Promedio", ancho: 38, align: "right" },
+              { titulo: "Mínimo", ancho: 34, align: "right" },
+              { titulo: "Máximo", ancho: 34, align: "right" },
+              { titulo: "Mensualidades", align: "center" },
+            ],
+            filas: r.preciosPorTipo.map((t) => [
+              tipoClienteTexto(t.tipo), t.comun ? M(t.comun.precio) : "-", t.comun ? pct(t.comun.pagos, t.mensualidades) : "-",
+              M(t.promedio), M(t.minimo), M(t.maximo), t.mensualidades,
+            ]),
+            numerar: false,
+          },
+          {
+            titulo: "Todos los precios cobrados por tipo de cliente",
+            columnas: [
+              { titulo: "Tipo de cliente", ancho: 50 },
+              { titulo: "Precio", ancho: 50, align: "right" },
+              { titulo: "Mensualidades", ancho: 40, align: "center" },
+              { titulo: "% del tipo", align: "center" },
+            ],
+            filas: r.preciosPorTipo.flatMap((t) => t.precios.map((x) => [tipoClienteTexto(t.tipo), M(x.precio), x.pagos, pct(x.pagos, t.mensualidades)])),
+            numerar: false,
+          },
+        ],
+      };
+    },
   },
   {
     id: "metodos",

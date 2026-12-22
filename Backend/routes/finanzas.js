@@ -164,6 +164,29 @@ router.get('/', async (req, res) => {
       dias_vencido: r.dias_vencido === null ? null : Number(r.dias_vencido),
     }));
 
+    // ---------- Meses con pago de cada cliente (todo el historial) ----------
+    // Para las rachas de "meses seguidos sin fallar". Usa los filtros del
+    // cliente pero no el periodo: la racha necesita los meses anteriores.
+    // Se excluyen fechas futuras (errores de captura).
+    const mesesCond = condicionesCliente(f);
+    const [filasMeses] = await db.query(
+      `SELECT c.cliente_id, DATE_FORMAT(c.fecha_pago, '%Y-%m') AS mes, SUM(c.monto) AS monto
+       FROM contabilidad c
+       JOIN usuarios u ON u.id = c.cliente_id
+       WHERE ${mesesCond.where.join(' AND ')}
+         AND c.estatus_pago = 'pagado'
+         AND c.fecha_pago <= CURDATE()
+       GROUP BY c.cliente_id, mes
+       ORDER BY c.cliente_id, mes`,
+      mesesCond.params
+    );
+    const mesesPagados = {};
+    const montosMes = {}; // { cliente_id: { "2026-01": monto } }
+    filasMeses.forEach((r) => {
+      (mesesPagados[r.cliente_id] ||= []).push(r.mes);
+      (montosMes[r.cliente_id] ||= {})[r.mes] = Math.round((Number(r.monto) || 0) * 100) / 100;
+    });
+
     // ---------- Catálogo de clientes para el selector ----------
     const [filasClientes] = await db.query(
       `SELECT id AS cliente_id, nombre, apellido FROM usuarios WHERE rol = 'cliente' ORDER BY nombre, apellido`
@@ -176,6 +199,8 @@ router.get('/', async (req, res) => {
       filtros: f,
       pagos,
       cuentas,
+      mesesPagados,
+      montosMes,
       catalogos: {
         clientes: filasClientes.map((r) => ({ id: r.cliente_id, nombre: nombre(r) })),
         conceptos: CATEGORIAS_CONCEPTO,

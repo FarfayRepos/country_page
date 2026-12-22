@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "react-toastify"
 import {
   BarChart3, CalendarClock, CheckCircle, CreditCard, Download, FileSpreadsheet, FileText,
-  Filter, Lock, PieChart, Receipt, RefreshCw, Users, Wallet, X, AlertTriangle, TrendingUp,
+  Filter, Lock, Receipt, RefreshCw, Users, Wallet, X, AlertTriangle, TrendingUp,
 } from "lucide-react"
 import "../../CSS/Contabilidad.css"
 import "../../CSS/DashboardCaballos.css"
 import "../../CSS/Finanzas.css"
-import { MiniBars, MiniDonut, MiniHBars, ChartEmpty } from "./MiniCharts"
+import { ChartEmpty } from "./MiniCharts"
+import { BarrasRanking, BarraSegmentada, BarrasDivididas } from "./GraficasFinanzas"
 import { formatearMoneda } from "../../utils/moneda"
 import { descargarCsv } from "../../utils/csv"
 import { generarReportePdf, fechaCorta } from "../../utils/reportePdf"
@@ -15,7 +16,7 @@ import { obtenerUsernameToken } from "../../utils/sesion"
 import {
   USUARIOS_REPORTES_FINANCIEROS, NIVELES, TIPOS_CLIENTE, METODOS, ESTADOS_PAGO, ESTATUS_CLIENTE,
   PERIODOS, FILTROS_VACIOS, aQuery, textoPeriodo, filtrosActivos, calcularResumen, indicadores,
-  REPORTES, reporte, nivelTexto, tipoTexto, metodoTexto, estadoTexto, pct,
+  REPORTES, reporte, MONTO_MINIMO_PRECIO, calcularRachas, textoMes, pagaDesde, COLOR_METODO, COLOR_TIPO_CLIENTE, ORDEN_TIPOS, monedaCorta, nivelTexto, tipoTexto, metodoTexto, estadoTexto, pct,
 } from "../../utils/finanzas"
 
 // Módulo de Finanzas (sección 12): filtros avanzados, indicadores y
@@ -24,7 +25,6 @@ import {
 const API = "https://elrefugiocountryclub.com/api/api/finanzas"
 const CLAVE_FILTROS = "finanzas_filtros"
 const CLAVE_VISTA = "finanzas_vista"
-const PALETTE = ["#6b4423", "#9caf88", "#e0a458", "#3b7a9c", "#c17b4a", "#7d5ba6", "#5a9b8e"]
 const FILAS_POR_PAGINA = 50
 
 const VISTAS = [
@@ -34,14 +34,6 @@ const VISTAS = [
   { key: "exportar", label: "Exportar reportes", icon: Download },
 ]
 
-const KPI_ESTILO = {
-  cobrado: { icon: Wallet, accent: "horses" },
-  pagos: { icon: CheckCircle, accent: "total" },
-  ticket: { icon: TrendingUp, accent: "total" },
-  pendiente: { icon: CalendarClock, accent: "soon" },
-  clientes: { icon: Users, accent: "horses" },
-  vencidos: { icon: AlertTriangle, accent: "overdue" },
-}
 
 const M = (v) => formatearMoneda(v, "$0 MXN")
 
@@ -112,6 +104,8 @@ export default function FinanzasAdmin() {
   const [error, setError] = useState(null)
   const [ocupado, setOcupado] = useState(null)
   const [paginaPagos, setPaginaPagos] = useState(1)
+  // Filtro propio de la gráfica "Clientes que pagan cada mes" (tipo de cliente)
+  const [tipoClientesMes, setTipoClientesMes] = useState("")
 
   const hoy = datos?.hoy || hoyLocal()
 
@@ -154,7 +148,17 @@ export default function FinanzasAdmin() {
     filtros: datos.filtrosConsultados,
     catalogos: datos.catalogos,
     hoy: datos.hoy,
-  } : null), [datos, resumen])
+    tipoLocal: tipoClientesMes,
+    mesesPagados: datos.mesesPagados,
+    rachas: calcularRachas({
+      mesesPagados: datos.mesesPagados,
+      montosMes: datos.montosMes,
+      cuentas: datos.cuentas,
+      filtros: datos.filtrosConsultados,
+      hoy: datos.hoy,
+      tipo: tipoClientesMes,
+    }),
+  } : null), [datos, resumen, tipoClientesMes])
 
   const hayCambiosSinAplicar = JSON.stringify(borrador) !== JSON.stringify(aplicados)
   const chips = filtrosActivos(aplicados, datos?.catalogos)
@@ -355,7 +359,11 @@ export default function FinanzasAdmin() {
       {!error && !resumen && <ChartEmpty loading={cargando} />}
 
       {resumen && vista === "resumen" && (
-        <VistaResumen resumen={resumen} exportarProps={exportarProps} />
+        <VistaResumen
+          resumen={resumen} exportarProps={exportarProps} hoy={hoy}
+          rachas={datosReporte?.rachas} mesesPagados={datos.mesesPagados}
+          tipoLocal={tipoClientesMes} setTipoLocal={setTipoClientesMes}
+        />
       )}
       {resumen && vista === "pagos" && (
         <VistaPagos
@@ -374,99 +382,380 @@ export default function FinanzasAdmin() {
   )
 }
 
-function VistaResumen({ resumen: r, exportarProps }) {
-  const meses = r.porMes.slice(-12).map((m) => ({ label: m.etiqueta.split(" ")[0], tipLabel: m.etiqueta, value: m.cobrado }))
-  const conceptos = r.porConcepto.map((c, i) => ({ label: c.concepto, value: c.cobrado, color: PALETTE[i % PALETTE.length] }))
-  const metodos = r.porMetodo.map((m, i) => ({ label: metodoTexto(m.metodo), value: m.cobrado, color: PALETTE[(i + 1) % PALETTE.length] }))
-  const top = r.porCliente.filter((c) => c.cobrado > 0).slice(0, 8).map((c) => ({ label: c.cliente, value: c.cobrado }))
+function VistaResumen({ resumen: r, exportarProps, hoy, rachas, mesesPagados, tipoLocal, setTipoLocal }) {
+  const mesActual = hoy.slice(0, 7)
+  // Fechas posteriores al mes actual suelen ser errores de captura (ej. 2926): no se grafican.
+  const mesesValidos = r.porMes.filter((m) => m.mes <= mesActual)
+  const mesesFuturos = r.porMes.length - mesesValidos.length
+  const mesesConCobro = mesesValidos.filter((m) => m.cobrado > 0)
+  const promedioMensual = mesesConCobro.length ? mesesConCobro.reduce((t, m) => t + m.cobrado, 0) / mesesConCobro.length : 0
+  const mejorMes = mesesConCobro.reduce((a, m) => (m.cobrado > (a?.cobrado ?? -1) ? m : a), null)
+  const facturado = r.cobrado + r.pendiente
+  const activos = r.porCliente.length
+
+  const metodos = r.porMetodo.map((m) => ({
+    clave: m.metodo,
+    etiqueta: metodoTexto(m.metodo),
+    valor: m.cobrado,
+    color: COLOR_METODO[m.metodo] || "#8a817c",
+    detalle: `${m.pagos} ${m.pagos === 1 ? "pago" : "pagos"}`,
+  }))
+  const nombreTipo = (t) => (t ? tipoTexto(t) : "Sin tipo asignado")
+  const tiposRanking = r.porTipoCliente.map((t, i) => ({
+    clave: t.tipo || "sin_tipo",
+    prefijo: i + 1,
+    etiqueta: nombreTipo(t.tipo),
+    valor: t.cobrado,
+    color: COLOR_TIPO_CLIENTE[t.tipo] || "#8a817c",
+    detalle: `${t.clientes} ${t.clientes === 1 ? "cliente" : "clientes"} · ${t.pagos} ${t.pagos === 1 ? "pago" : "pagos"} · ticket ${M(t.pagos ? t.cobrado / t.pagos : 0)}`,
+  }))
+  const leyendaMetodos = Object.keys(COLOR_METODO)
+    .filter((m) => r.porMetodo.some((x) => x.metodo === m))
+    .map((m) => ({ clave: m, etiqueta: metodoTexto(m), color: COLOR_METODO[m] }))
+  const tiposMetodo = r.porTipoCliente.map((t) => ({
+    clave: t.tipo || "sin_tipo",
+    etiqueta: nombreTipo(t.tipo),
+    total: t.cobrado,
+    partes: leyendaMetodos.map((l) => ({ ...l, valor: t.metodos.find((x) => x.metodo === l.clave)?.cobrado || 0 })),
+  }))
+  // Clientes que pagan cada mes (por tipo de cliente)
+  const tiposSerie = ORDEN_TIPOS
+    .filter((t) => mesesValidos.some((m) => m.tipos[t]))
+    .map((t) => ({ clave: t, etiqueta: t ? tipoTexto(t) : "Sin tipo", color: COLOR_TIPO_CLIENTE[t] || "#8a817c" }))
+  // Con el filtro de tipo de la gráfica, todo se calcula solo con ese tipo
+  const tiposVisibles = tiposSerie.filter((t) => !tipoLocal || t.clave === tipoLocal)
+  const delTipo = (m, campo) => tiposVisibles.reduce((t, x) => t + (m.tipos[x.clave]?.[campo] || 0), 0)
+  const mesesTipo = mesesValidos.filter((m) => delTipo(m, "pagos") > 0)
+  const promClientes = mesesTipo.length ? mesesTipo.reduce((t, m) => t + delTipo(m, "clientes"), 0) / mesesTipo.length : 0
+  const promPagos = mesesTipo.length ? mesesTipo.reduce((t, m) => t + delTipo(m, "pagos"), 0) / mesesTipo.length : 0
+  const mesMasClientes = mesesTipo.reduce((a, m) => (delTipo(m, "clientes") > (a ? delTipo(a, "clientes") : -1) ? m : a), null)
+  const clientesDistintos = tipoLocal ? (r.porTipoCliente.find((t) => t.tipo === tipoLocal)?.clientes || 0) : r.clientesPagaron
+  const listaRachas = rachas ? (rachas.modo === "mes" ? rachas.lista : rachas.lista.slice(0, 10)) : []
+  const maxRacha = Math.max(...listaRachas.map((x) => x.meses), 1)
+  const kpi = Object.fromEntries(indicadores(r).map((k) => [k.clave, k]))
 
   return (
     <>
-      <div className="fin-kpis">
-        {indicadores(r).map((k) => {
-          const { icon: Icono, accent } = KPI_ESTILO[k.clave]
-          return (
-            <div key={k.clave} className={`kpi-card kpi-card-${accent} fin-kpi`}>
-              <div className="kpi-icon"><Icono size={22} /></div>
-              <div className="kpi-body">
-                <span className="kpi-number">{k.valor}</span>
-                <span className="kpi-label">{k.etiqueta}</span>
-              </div>
-            </div>
-          )
-        })}
+      {/* Indicadores: el principal destacado y cuatro de apoyo */}
+      <div className="fr-kpis">
+        <div className="fr-hero">
+          <span className="fr-hero-label"><Wallet size={16} /> {kpi.cobrado.etiqueta}</span>
+          <span className="fr-hero-valor">{kpi.cobrado.valor}</span>
+          <div className="fr-hero-stats">
+            <div><span>{kpi.ticket.etiqueta}</span><strong>{kpi.ticket.valor}</strong></div>
+            <div><span>Promedio mensual</span><strong>{M(promedioMensual)}</strong></div>
+            <div><span>Mejor mes</span><strong>{mejorMes ? `${mejorMes.etiqueta} · ${monedaCorta(mejorMes.cobrado)}` : "-"}</strong></div>
+          </div>
+        </div>
+        <div className="fr-tile">
+          <span className="fr-tile-icon"><CheckCircle size={18} /></span>
+          <span className="fr-tile-valor">{kpi.pagos.valor}</span>
+          <span className="fr-tile-label">{kpi.pagos.etiqueta}</span>
+          <span className="fr-tile-sub">de {r.numRegistros} registros en el periodo</span>
+        </div>
+        <div className="fr-tile">
+          <span className="fr-tile-icon"><Users size={18} /></span>
+          <span className="fr-tile-valor">{kpi.clientes.valor}</span>
+          <span className="fr-tile-label">{kpi.clientes.etiqueta}</span>
+          <span className="fr-tile-sub">{activos} clientes con movimientos</span>
+        </div>
+        <div className="fr-tile fr-tile-aviso">
+          <span className="fr-tile-icon"><CalendarClock size={18} /></span>
+          <span className="fr-tile-valor">{kpi.pendiente.valor}</span>
+          <span className="fr-tile-label">{kpi.pendiente.etiqueta}</span>
+          <span className="fr-tile-sub">{r.porCobrar.length} {r.porCobrar.length === 1 ? "pago" : "pagos"} · {pct(r.pendiente, facturado)} de lo facturado</span>
+        </div>
+        <div className="fr-tile fr-tile-critico">
+          <span className="fr-tile-icon"><AlertTriangle size={18} /></span>
+          <span className="fr-tile-valor">{kpi.vencidos.valor}</span>
+          <span className="fr-tile-label">{kpi.vencidos.etiqueta}</span>
+          <span className="fr-tile-sub">clientes activos con atraso</span>
+        </div>
       </div>
 
-      <div className="dc-grid-2">
+      <div className="fr-grid">
         <Tarjeta
-          icon={BarChart3} titulo="Ingresos cobrados por mes"
-          caption={r.porMes.length > 12 ? "Últimos 12 meses del periodo (el reporte incluye todos)" : "Monto cobrado en cada mes"}
-          exportar={<BotonesExportar id="mensual" compacto {...exportarProps} />}
+          icon={Users} titulo="Tipos de cliente que más pagan"
+          caption="Ordenados por monto cobrado en el periodo."
+          exportar={<BotonesExportar id="tipos" compacto {...exportarProps} />}
         >
-          <div className="home-insight-chart">
-            {meses.length ? <MiniBars data={meses} color="#6b4423" formato={M} /> : <ChartEmpty loading={false} />}
-          </div>
+          {tiposRanking.length ? <BarrasRanking filas={tiposRanking} formato={M} total={r.cobrado} /> : <ChartEmpty loading={false} />}
         </Tarjeta>
         <Tarjeta
-          icon={PieChart} titulo="Ingresos por concepto" caption="Concepto agrupado a partir del texto capturado"
-          exportar={<BotonesExportar id="conceptos" compacto {...exportarProps} />}
-        >
-          <div className="home-insight-chart">
-            {conceptos.length ? <MiniHBars data={conceptos} formato={M} /> : <ChartEmpty loading={false} />}
-          </div>
-        </Tarjeta>
-      </div>
-
-      <div className="dc-grid-2">
-        <Tarjeta
-          icon={CreditCard} titulo="Ingresos por método de pago"
+          icon={CreditCard} titulo="Tipo de pago"
+          caption="Monto cobrado por método de pago."
           exportar={<BotonesExportar id="metodos" compacto {...exportarProps} />}
         >
-          <div className="home-insight-chart">
-            {metodos.length ? (
-              <div className="mini-chart-with-legend">
-                <MiniDonut segments={metodos} centerValue={r.numCobrados} centerLabel="pagos" formato={M} />
-                <ul className="mini-legend">
-                  {metodos.map((s) => (
-                    <li key={s.label}><span className="mini-dot" style={{ background: s.color }} />{s.label}: {M(s.value)} ({pct(s.value, r.cobrado)})</li>
-                  ))}
-                </ul>
-              </div>
-            ) : <ChartEmpty loading={false} />}
-          </div>
-        </Tarjeta>
-        <Tarjeta
-          icon={Users} titulo="Clientes con más pagos" caption="Top 8 en pantalla · el reporte incluye los 20 primeros"
-          exportar={<BotonesExportar id="top" compacto {...exportarProps} />}
-        >
-          <div className="home-insight-chart">
-            {top.length ? <MiniHBars data={top} color="#9caf88" formato={M} /> : <ChartEmpty loading={false} />}
-          </div>
+          {metodos.length ? <BarraSegmentada partes={metodos} formato={M} /> : <ChartEmpty loading={false} />}
         </Tarjeta>
       </div>
 
       <Tarjeta
-        icon={AlertTriangle} titulo={`Mensualidades vencidas hoy · ${r.vencidos.length}`}
-        caption="Clientes activos cuyo último pago registrado tiene más de un mes. No depende del periodo elegido."
-        exportar={<BotonesExportar id="pendientes" compacto {...exportarProps} />}
+        icon={Receipt} titulo="Precio por tipo de cliente"
+        caption={`Calculado con los pagos de mensualidad cobrados en el periodo. No cuenta montos menores a ${M(MONTO_MINIMO_PRECIO)} (registros simbólicos).`}
+        exportar={<BotonesExportar id="precios" compacto {...exportarProps} />}
       >
-        {r.vencidos.length ? (
-          <div className="fin-tabla-wrap fin-tabla-corta">
-            <table className="fin-tabla">
-              <thead><tr><th>Cliente</th><th>Nivel</th><th>Último pago</th><th>Venció</th><th className="fin-num">Días de atraso</th></tr></thead>
-              <tbody>
-                {r.vencidos.map((c) => (
-                  <tr key={c.cliente_id}>
-                    <td>{c.cliente}</td><td>{nivelTexto(c.nivel)}</td>
-                    <td>{fechaCorta(c.ultimo_pago)}</td><td>{fechaCorta(c.proximo_pago)}</td>
-                    <td className="fin-num">{c.dias_vencido}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {r.preciosPorTipo.length ? (
+          <div className="fr-precios">
+            {r.preciosPorTipo.map((t) => (
+              <div key={t.tipo || "sin_tipo"} className="fr-precio" style={{ "--tipo": COLOR_TIPO_CLIENTE[t.tipo] || "#8a817c" }}>
+                <span className="fr-precio-tipo">{t.tipo ? tipoTexto(t.tipo) : "Sin tipo asignado"}</span>
+                <span className="fr-precio-valor">{t.comun ? M(t.comun.precio) : "-"}<small>/mes</small></span>
+                <span className="fr-precio-sub">
+                  Precio más común · {t.comun ? `${t.comun.pagos} de ${t.mensualidades} mensualidades (${pct(t.comun.pagos, t.mensualidades)})` : ""}
+                </span>
+                <div className="fr-precio-lista">
+                  <div className="fr-precio-lista-head">
+                    <span>{t.precios.length} {t.precios.length === 1 ? "precio registrado" : "precios registrados"}</span>
+                    <span>Mensualidades</span>
+                  </div>
+                  <ul>
+                    {t.precios.map((x, k) => (
+                      <li key={x.precio} className={k === 0 ? "fr-precio-comun" : ""}>
+                        <span className="fr-precio-monto">{M(x.precio)}</span>
+                        <span className="fr-precio-barra">
+                          <span style={{ width: `${(x.pagos / t.precios[0].pagos) * 100}%` }} />
+                        </span>
+                        <span className="fr-precio-cuenta">{x.pagos} <em>({pct(x.pagos, t.mensualidades)})</em></span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <dl className="fr-precio-datos">
+                  <div><dt>Promedio</dt><dd>{M(t.promedio)}</dd></div>
+                  <div><dt>Rango</dt><dd>{t.minimo === t.maximo ? M(t.minimo) : `${monedaCorta(t.minimo)} – ${monedaCorta(t.maximo)}`}</dd></div>
+                  <div><dt>Clientes</dt><dd>{t.clientes}</dd></div>
+                </dl>
+              </div>
+            ))}
           </div>
-        ) : <p className="fin-vacio">Ningún cliente activo con la mensualidad vencida.</p>}
+        ) : <p className="fin-vacio">No hay pagos de mensualidad con los filtros aplicados.</p>}
       </Tarjeta>
+
+      <Tarjeta
+        icon={Wallet} titulo="Cómo paga cada tipo de cliente"
+        caption="Cada barra es el total cobrado a ese tipo de cliente, dividido por método de pago."
+        exportar={<BotonesExportar id="tipos" compacto {...exportarProps} />}
+      >
+        {tiposMetodo.length ? <BarrasDivididas filas={tiposMetodo} leyenda={leyendaMetodos} formato={M} /> : <ChartEmpty loading={false} />}
+      </Tarjeta>
+
+      <Tarjeta
+        icon={BarChart3} titulo="Clientes que pagan cada mes"
+        exportar={<BotonesExportar id="clientesmes" compacto {...exportarProps} />}
+        caption={mesesFuturos > 0
+          ? `${mesesFuturos} ${mesesFuturos === 1 ? "mes con fecha futura (posible error de captura) no se cuenta" : "meses con fecha futura (posible error de captura) no se cuentan"} en los promedios.`
+          : undefined}
+      >
+        {tiposSerie.length > 1 && (
+          <div className="fr-filtro-grafica" role="group" aria-label="Filtrar por tipo de cliente">
+            <span>Tipo de cliente:</span>
+            {[{ clave: "", etiqueta: "Todos", color: null }, ...tiposSerie].map((t) => (
+              <button
+                key={t.clave || "todos"}
+                type="button"
+                className={`fin-periodo${tipoLocal === t.clave ? " fin-periodo-activo" : ""}`}
+                onClick={() => setTipoLocal(t.clave)}
+              >
+                {t.color && <span className="fg-swatch" style={{ background: t.color }} />}{t.etiqueta}
+              </button>
+            ))}
+          </div>
+        )}
+        {mesesValidos.length ? (
+          <>
+            <div className="fr-mini-kpis">
+              <div className="fr-tile">
+                <span className="fr-tile-icon"><Users size={18} /></span>
+                <span className="fr-tile-valor">{clientesDistintos}</span>
+                <span className="fr-tile-label">Clientes distintos en el periodo</span>
+              </div>
+              <div className="fr-tile">
+                <span className="fr-tile-icon"><TrendingUp size={18} /></span>
+                <span className="fr-tile-valor">{Math.round(promClientes)}</span>
+                <span className="fr-tile-label">Promedio de clientes por mes</span>
+              </div>
+              <div className="fr-tile">
+                <span className="fr-tile-icon"><Receipt size={18} /></span>
+                <span className="fr-tile-valor">{Math.round(promPagos)}</span>
+                <span className="fr-tile-label">Promedio de pagos por mes</span>
+              </div>
+              <div className="fr-tile">
+                <span className="fr-tile-icon"><CalendarClock size={18} /></span>
+                <span className="fr-tile-valor">{mesMasClientes ? textoMes(mesMasClientes.mes) : "-"}</span>
+                <span className="fr-tile-label">Mes con más clientes</span>
+                {mesMasClientes && <span className="fr-tile-sub">{delTipo(mesMasClientes, "clientes")} clientes pagaron</span>}
+              </div>
+            </div>
+          </>
+        ) : <ChartEmpty loading={false} />}
+
+        {rachas && (
+          <div className="fr-rachas">
+            <div className="fr-rachas-head">
+              <div>
+                <h4>
+                  {rachas.modo === "mes"
+                    ? `Pagaron en ${textoMes(rachas.mesRef)} sin fallar ningún mes · ${rachas.lista.length}`
+                    : "Top 10 · clientes que no han fallado ningún mes"}
+                </h4>
+                <p>
+                  {rachas.modo === "mes"
+                    ? "Clientes que pagaron este mes y los meses seguidos que llevan pagando hasta él."
+                    : `Racha actual de meses seguidos pagando, hasta ${textoMes(rachas.mesRef)}. Si aún no pagan el mes en curso se cuenta hasta el mes anterior.${rachas.lista.length > 10 ? ` El reporte incluye a los ${rachas.lista.length}.` : ""}`}
+                </p>
+              </div>
+              <BotonesExportar id="constantes" compacto {...exportarProps} />
+            </div>
+            {listaRachas.length ? (
+              <ol className="fr-rachas-lista">
+                {listaRachas.map((x, i) => (
+                  <li key={x.cliente_id}>
+                    <span className="fg-ranking-prefijo">{i + 1}</span>
+                    <div className="fr-racha-info">
+                      <span className="fr-cliente">{x.cliente}</span>
+                      <span className="fr-cliente-sub">
+                        <span className="fg-swatch" style={{ background: COLOR_TIPO_CLIENTE[x.tipo_cliente] || "#8a817c" }} />
+                        {tipoTexto(x.tipo_cliente)} · {x.desde === x.pagaDesde
+                          ? `paga desde ${textoMes(x.pagaDesde)}, sin fallar`
+                          : `paga desde ${textoMes(x.pagaDesde)} · seguido desde ${textoMes(x.desde)}`}
+                        {!x.pagoMesRef && " · falta el mes en curso"}
+                      </span>
+                    </div>
+                    <div className="fr-racha-barra">
+                      <div style={{ width: `${(x.meses / maxRacha) * 100}%`, background: COLOR_TIPO_CLIENTE[x.tipo_cliente] || "#8a817c" }} />
+                    </div>
+                    <span className="fr-racha-meses">
+                      <span><strong>{x.meses}</strong> {x.meses === 1 ? "mes" : "meses"}</span>
+                      <em>{M(x.promedioMensual)}/mes</em>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            ) : <p className="fin-vacio">Ningún cliente con meses seguidos pagando en este filtro.</p>}
+          </div>
+        )}
+      </Tarjeta>
+
+      <Tarjeta
+        icon={TrendingUp} titulo="Clientes que más pagan"
+        caption="Haz clic en un encabezado para ordenar. # es la posición por total cobrado. El reporte incluye los 20 primeros."
+        exportar={<BotonesExportar id="top" compacto {...exportarProps} />}
+      >
+        <TablaTopClientes clientes={r.porCliente} total={r.cobrado} mesesPagados={mesesPagados} />
+      </Tarjeta>
+    </>
+  )
+}
+
+const COLUMNAS_TOP = [
+  { clave: "cliente", titulo: "Cliente", tipo: "texto" },
+  { clave: "tipo", titulo: "Tipo", tipo: "texto" },
+  { clave: "desde", titulo: "Paga desde", tipo: "texto" },
+  { clave: "meses", titulo: "Meses", tipo: "numero", num: true },
+  { clave: "promedioMensual", titulo: "Por mes", tipo: "numero", num: true },
+  { clave: "cobrado", titulo: "Total", tipo: "numero", num: true },
+  { clave: "pct", titulo: "% del total", tipo: "numero", num: true },
+]
+
+function TablaTopClientes({ clientes, total, mesesPagados }) {
+  const [cuantos, setCuantos] = useState(10)
+  const [orden, setOrden] = useState({ clave: "cobrado", dir: "desc" })
+
+  const filas = useMemo(() => {
+    const base = clientes
+      .filter((c) => c.cobrado > 0)
+      .map((c, i) => ({
+        ...c,
+        posicion: i + 1,
+        tipo: tipoTexto(c.tipo_cliente),
+        desde: pagaDesde(mesesPagados, c.cliente_id),
+        pct: total ? c.cobrado / total : 0,
+      }))
+    const lista = cuantos === "todos" ? base : base.slice(0, cuantos)
+    const col = COLUMNAS_TOP.find((x) => x.clave === orden.clave)
+    const signo = orden.dir === "asc" ? 1 : -1
+    return [...lista].sort((a, b) => {
+      const va = a[orden.clave]
+      const vb = b[orden.clave]
+      const cmp = col.tipo === "numero" ? va - vb : String(va || "").localeCompare(String(vb || ""))
+      return cmp * signo || a.posicion - b.posicion
+    })
+  }, [clientes, total, mesesPagados, cuantos, orden])
+
+  const ordenarPor = (clave) => {
+    const col = COLUMNAS_TOP.find((x) => x.clave === clave)
+    setOrden((o) => (o.clave === clave
+      ? { clave, dir: o.dir === "asc" ? "desc" : "asc" }
+      : { clave, dir: col.tipo === "numero" ? "desc" : "asc" }))
+  }
+
+  const totalMostrado = filas.reduce((t, c) => t + c.cobrado, 0)
+  const maxPct = Math.max(...filas.map((x) => x.pct), 0.0001)
+  if (!clientes.some((c) => c.cobrado > 0)) return <ChartEmpty loading={false} />
+
+  return (
+    <>
+      <div className="fr-filtro-grafica" role="group" aria-label="Cuántos clientes mostrar">
+        <span>Mostrar:</span>
+        {[[10, "Top 10"], [20, "Top 20"], ["todos", "Todos"]].map(([v, t]) => (
+          <button key={v} type="button" className={`fin-periodo${cuantos === v ? " fin-periodo-activo" : ""}`} onClick={() => setCuantos(v)}>{t}</button>
+        ))}
+      </div>
+      <div className="fin-tabla-wrap fr-tabla-top">
+        <table className="fin-tabla">
+          <thead>
+            <tr>
+              <th className="fin-num">#</th>
+              {COLUMNAS_TOP.map((c) => (
+                <th
+                  key={c.clave}
+                  className={`fr-th-orden${c.num ? " fin-num" : ""}${orden.clave === c.clave ? " fr-th-activa" : ""}`}
+                  aria-sort={orden.clave === c.clave ? (orden.dir === "asc" ? "ascending" : "descending") : "none"}
+                >
+                  <button type="button" onClick={() => ordenarPor(c.clave)}>
+                    {c.titulo}
+                    <span className="fr-flecha">{orden.clave === c.clave ? (orden.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filas.map((c) => (
+              <tr key={c.cliente_id}>
+                <td className="fin-num fr-posicion">{c.posicion}</td>
+                <td>
+                  <span className="fr-cliente">{c.cliente}</span>
+                  <span className="fr-cliente-sub">{nivelTexto(c.nivel)} · {c.pagos} {c.pagos === 1 ? "pago" : "pagos"}</span>
+                </td>
+                <td>
+                  <span className="fr-tipo-celda">
+                    <span className="fg-swatch" style={{ background: COLOR_TIPO_CLIENTE[c.tipo_cliente] || "#8a817c" }} />{c.tipo}
+                  </span>
+                </td>
+                <td>{textoMes(c.desde)}</td>
+                <td className="fin-num">{c.meses}</td>
+                <td className="fin-num">{M(c.promedioMensual)}</td>
+                <td className="fin-num"><strong>{M(c.cobrado)}</strong></td>
+                <td className="fin-num">
+                  <span className="fr-pct">
+                    <span className="fr-pct-barra"><span style={{ width: `${(c.pct / maxPct) * 100}%` }} /></span>
+                    {(c.pct * 100).toFixed(1)}%
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={6}>{cuantos === "todos" ? `Todos los clientes · ${filas.length}` : `Subtotal top ${filas.length}`}</td>
+              <td className="fin-num">{M(totalMostrado)}</td>
+              <td className="fin-num">{total ? `${((totalMostrado / total) * 100).toFixed(1)}%` : "-"}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
     </>
   )
 }
