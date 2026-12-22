@@ -62,27 +62,41 @@ export const mensajeBloqueo = (corte) =>
   `🔒 Tu acceso está suspendido porque tu pago venció el ${fechaCorta(corte)}. ` +
   "Realiza tu pago y comunícate con administración para que lo registren y se reactive tu acceso.";
 
-// ---------- Historial de bloqueos automáticos ----------
-// Se registra UNA vez por cliente y fecha de corte. El prefijo (cliente + corte)
-// sirve para no duplicar el registro aunque el cliente intente entrar varias veces.
-const prefijoBloqueo = (clienteId, corte) =>
-  `Bloqueo automático por falta de pago · cliente #${clienteId} · corte ${fechaCorta(corte)}`;
+// ---------- Historial de bloqueos y recuperaciones de acceso ----------
+// Cada cliente alterna entre dos eventos en `historial`:
+//   "Bloqueo automático por falta de pago · cliente #ID · ..."  (lo registra el Sistema)
+//   "Acceso recuperado por pago registrado · cliente #ID · ..." (quien registró el pago,
+//                                                               o el Sistema si lo detecta la revisión)
+// Un bloqueo se registra solo si el último evento del cliente no es ya un bloqueo, y una
+// recuperación solo si el último evento es un bloqueo. Así no se duplican registros.
+export const TEXTO_BLOQUEO = "Bloqueo automático por falta de pago";
+export const TEXTO_RECUPERADO = "Acceso recuperado por pago registrado";
+const prefijo = (texto, clienteId) => `${texto} · cliente #${clienteId} · `;
+const escaparLike = (t) => t.replace(/[\\%_]/g, "\\$&");
+
+/** Último evento de acceso del cliente en el historial: "bloqueo" | "recuperado" | null. */
+async function ultimoEventoAcceso(clienteId) {
+  const [filas] = await db.query(
+    `SELECT accion FROM historial
+     WHERE accion LIKE CONCAT(?, '%') OR accion LIKE CONCAT(?, '%')
+     ORDER BY fecha DESC, id DESC LIMIT 1`,
+    [escaparLike(prefijo(TEXTO_BLOQUEO, clienteId)), escaparLike(prefijo(TEXTO_RECUPERADO, clienteId))]
+  );
+  if (!filas.length) return null;
+  return filas[0].accion.startsWith(TEXTO_BLOQUEO) ? "bloqueo" : "recuperado";
+}
 
 /**
- * Registra en `historial` el bloqueo de un cliente si aún no existe para ese corte.
- * usuario_id = NULL (lo hizo el sistema, no una persona).
+ * Registra el bloqueo de un cliente (usuario_id = NULL: lo hizo el sistema),
+ * salvo que ya esté registrado como bloqueado.
  */
 export async function registrarBloqueo({ clienteId, nombre, corte, ultimoPago }) {
   try {
-    const prefijo = prefijoBloqueo(clienteId, corte);
-    const [ya] = await db.query(
-      "SELECT 1 FROM historial WHERE accion LIKE CONCAT(?, '%') LIMIT 1",
-      [prefijo.replace(/[\\%_]/g, "\\$&")]
-    );
-    if (ya.length) return false;
+    if ((await ultimoEventoAcceso(clienteId)) === "bloqueo") return false;
     await registrarHistorial(
       null,
-      `${prefijo} · ${nombre || "sin nombre"} · último pago ${fechaCorta(ultimoPago)} · por Sistema`
+      `${prefijo(TEXTO_BLOQUEO, clienteId)}corte ${fechaCorta(corte)} · ${nombre || "sin nombre"} · ` +
+        `último pago ${fechaCorta(ultimoPago)} · por Sistema`
     );
     return true;
   } catch (err) {
@@ -92,9 +106,38 @@ export async function registrarBloqueo({ clienteId, nombre, corte, ultimoPago })
 }
 
 /**
- * Tarea periódica: registra en el historial a los clientes ACTIVOS que llegaron
- * a su fecha de corte sin pago nuevo. Así el bloqueo queda registrado el mismo
- * día aunque el cliente no intente entrar.
+ * Si el cliente estaba registrado como bloqueado y ya no lo está (se registró o
+ * corrigió un pago), registra que recuperó el acceso.
+ * @param {{clienteId:number, actor?:{id:number, username:string}}} datos
+ *   actor = quien registró el pago; sin actor se registra como Sistema.
+ */
+export async function registrarRecuperacion({ clienteId, actor = null }) {
+  if (!bloqueoPagosActivo() || !clienteId) return false;
+  try {
+    if ((await ultimoEventoAcceso(clienteId)) !== "bloqueo") return false;
+    const s = await situacionPago(clienteId);
+    if (s.bloqueado) return false;
+    const detalle = s.corte
+      ? `nuevo corte ${fechaCorta(s.corte)} · último pago ${fechaCorta(s.ultimoPago)}`
+      : "sin pagos registrados";
+    await registrarHistorial(
+      actor?.id ?? null,
+      `${prefijo(TEXTO_RECUPERADO, clienteId)}${s.nombre || "sin nombre"} · ${detalle} · ` +
+        `por ${actor?.username || "Sistema"}`
+    );
+    return true;
+  } catch (err) {
+    console.error("⚠️ No se pudo registrar la recuperación de acceso:", err.message);
+    return false;
+  }
+}
+
+/**
+ * Tarea periódica:
+ *  1. Registra a los clientes ACTIVOS que llegaron a su fecha de corte sin pago
+ *     nuevo (el mismo día, aunque no intenten entrar).
+ *  2. Registra como recuperados a los que estaban bloqueados y ya no lo están
+ *     (respaldo por si el pago se capturó por otra vía).
  */
 export async function registrarBloqueosDelDia() {
   if (!bloqueoPagosActivo()) return;
@@ -108,12 +151,32 @@ export async function registrarBloqueosDelDia() {
        WHERE u.rol = 'cliente' AND u.estatus = 'activo'
          AND DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH) <= ${HOY_CANCUN_SQL}`
     );
-    let nuevos = 0;
+    let bloqueos = 0;
     for (const f of filas) {
       const nombre = `${f.nombre || ""} ${f.apellido || ""}`.trim();
-      if (await registrarBloqueo({ clienteId: f.id, nombre, corte: f.corte, ultimoPago: f.ultimo_pago })) nuevos += 1;
+      if (await registrarBloqueo({ clienteId: f.id, nombre, corte: f.corte, ultimoPago: f.ultimo_pago })) bloqueos += 1;
     }
-    if (nuevos) console.log(`🔒 Bloqueos por falta de pago registrados en historial: ${nuevos}`);
+
+    // Clientes cuyo último evento es un bloqueo: ¿siguen bloqueados?
+    const [eventos] = await db.query(
+      `SELECT accion FROM historial
+       WHERE accion LIKE CONCAT(?, '%') OR accion LIKE CONCAT(?, '%')
+       ORDER BY fecha ASC, id ASC`,
+      [escaparLike(`${TEXTO_BLOQUEO} · cliente #`), escaparLike(`${TEXTO_RECUPERADO} · cliente #`)]
+    );
+    const ultimo = new Map();
+    eventos.forEach(({ accion }) => {
+      const m = accion.match(/· cliente #(\d+) ·/);
+      if (m) ultimo.set(Number(m[1]), accion.startsWith(TEXTO_BLOQUEO) ? "bloqueo" : "recuperado");
+    });
+    let recuperados = 0;
+    for (const [clienteId, tipo] of ultimo) {
+      if (tipo === "bloqueo" && (await registrarRecuperacion({ clienteId }))) recuperados += 1;
+    }
+
+    if (bloqueos || recuperados) {
+      console.log(`🔒 Historial de acceso: ${bloqueos} bloqueo(s), ${recuperados} recuperación(es) registradas`);
+    }
   } catch (err) {
     console.error("⚠️ Error revisando bloqueos por falta de pago:", err.message);
   }

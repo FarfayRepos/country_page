@@ -14,9 +14,10 @@ const POR_PAGINA = [25, 50, 100];
 const TIPOS = {
   estatus: 'Cambio de estatus',
   bloqueo: 'Bloqueo automático por falta de pago',
+  recuperado: 'Acceso recuperado por pago registrado',
 };
 
-// GET /api/historial?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&usuario_id=(id|sistema)&tipo=(estatus|bloqueo)&q=&pagina=1&por_pagina=50
+// GET /api/historial?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&usuario_id=(id|sistema)&tipo=(estatus|bloqueo|recuperado)&q=&pagina=1&por_pagina=50
 router.get('/', async (req, res) => {
   const { desde, hasta, usuario_id, tipo, q } = req.query;
   const porPagina = POR_PAGINA.includes(Number(req.query.por_pagina)) ? Number(req.query.por_pagina) : 50;

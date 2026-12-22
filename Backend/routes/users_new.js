@@ -1,7 +1,7 @@
 import express from 'express';
 import db from '../server/db.js';
 import { registrarHistorial } from '../server/historial.js';
-import { bloqueoPorPago, ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
+import { bloqueoPorPago, registrarRecuperacion, ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
 import {
   verificarToken,
   requiereStaff,
@@ -1036,6 +1036,9 @@ router.post('/payments', requiereStaff, async (req, res) => {
       observaciones || null
     ]);
 
+    // Si el cliente estaba bloqueado por falta de pago y este pago lo reactiva, queda en historial.
+    await registrarRecuperacion({ clienteId: cliente_id, actor: req.usuario });
+
     return res.json({ message: 'Registro de contabilidad creado correctamente', id: result.insertId });
   } catch (err) {
     console.error('Error al gestionar el pago:', err);
@@ -1119,6 +1122,9 @@ router.post('/add-payment', requiereStaff, async (req, res) => {
         observaciones || null
       ]
     );
+
+    // Si el cliente estaba bloqueado por falta de pago y este pago lo reactiva, queda en historial.
+    await registrarRecuperacion({ clienteId: cliente_id, actor: req.usuario });
 
     res.json({
       message: 'Pago agregado correctamente al historial',
@@ -1309,6 +1315,10 @@ router.put('/payment/:id', requiereStaff, async (req, res) => {
     if (result.affectedRows === 0) {
       return res.status(404).json({ error: 'No se pudo actualizar el pago' });
     }
+
+    // Corregir un pago (p. ej. de "pendiente" a "pagado") también puede reactivar al cliente.
+    const [[pagoEditado]] = await db.query('SELECT cliente_id FROM contabilidad WHERE id = ?', [id]);
+    if (pagoEditado) await registrarRecuperacion({ clienteId: pagoEditado.cliente_id, actor: req.usuario });
 
     res.json({ 
       message: 'Pago actualizado correctamente',

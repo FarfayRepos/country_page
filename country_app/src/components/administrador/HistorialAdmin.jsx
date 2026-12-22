@@ -97,6 +97,7 @@ export default function HistorialAdmin() {
               <option value="">Todos</option>
               <option value="estatus">Cambios de estatus (personal)</option>
               <option value="bloqueo">Bloqueos por falta de pago</option>
+              <option value="recuperado">Accesos recuperados por pago</option>
             </select>
           </label>
           <label>Hecho por
@@ -123,7 +124,7 @@ export default function HistorialAdmin() {
           <p className="fin-vacio">Cargando historial…</p>
         ) : !datos.registros.length ? (
           <p className="fin-vacio">
-            {hayFiltros ? "Ningún registro coincide con los filtros." : "Todavía no hay registros. Aquí aparecerán los cambios de estatus hechos por el personal y los bloqueos automáticos por falta de pago."}
+            {hayFiltros ? "Ningún registro coincide con los filtros." : "Todavía no hay registros. Aquí aparecerán los cambios de estatus hechos por el personal, los bloqueos automáticos por falta de pago y los accesos recuperados al registrar el pago."}
           </p>
         ) : (
           <>
@@ -142,6 +143,7 @@ export default function HistorialAdmin() {
                       </td>
                       <td>
                         {r.accion.startsWith("Bloqueo automático") && <span className="fp-badge fp-alerta-futura" style={{ marginRight: 6 }}>Bloqueo</span>}
+                        {r.accion.startsWith("Acceso recuperado") && <span className="fp-badge fp-alerta-variosMeses" style={{ marginRight: 6 }}>Recuperado</span>}
                         {r.accion.startsWith("Cambio de estatus") && <span className="fp-badge fp-alerta-pendiente" style={{ marginRight: 6 }}>Estatus</span>}
                         {r.accion}
                       </td>
