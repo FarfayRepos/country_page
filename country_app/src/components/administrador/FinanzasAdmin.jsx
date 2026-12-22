@@ -16,7 +16,7 @@ import { obtenerUsernameToken } from "../../utils/sesion"
 import {
   USUARIOS_REPORTES_FINANCIEROS, NIVELES, TIPOS_CLIENTE, METODOS, ESTADOS_PAGO, ESTATUS_CLIENTE,
   PERIODOS, FILTROS_VACIOS, aQuery, textoPeriodo, filtrosActivos, calcularResumen, indicadores,
-  REPORTES, reporte, MONTO_MINIMO_PRECIO, ALERTAS_PAGO, detectarAlertas, csvPagosVista, mesesEnObservacion, ETIQUETA_VARIOS_MESES, calcularRachas, textoMes, pagaDesde, COLOR_METODO, COLOR_TIPO_CLIENTE, ORDEN_TIPOS, monedaCorta, nivelTexto, tipoTexto, metodoTexto, estadoTexto, pct,
+  REPORTES, reporte, MONTO_MINIMO_PRECIO, ALERTAS_PAGO, detectarAlertas, csvPagosVista, mesesEnObservacion, ETIQUETA_VARIOS_MESES, calcularRachas, situacionCuenta, textoMes, pagaDesde, COLOR_METODO, COLOR_TIPO_CLIENTE, ORDEN_TIPOS, monedaCorta, nivelTexto, tipoTexto, metodoTexto, estadoTexto, pct,
 } from "../../utils/finanzas"
 
 // Módulo de Finanzas (sección 12): filtros avanzados, indicadores y
@@ -133,7 +133,7 @@ export default function FinanzasAdmin() {
   }, [aplicados, autorizado, cargar])
 
   const resumen = useMemo(
-    () => (datos ? calcularResumen(datos.pagos, datos.cuentas) : null),
+    () => (datos ? calcularResumen(datos.pagos, datos.cuentas, datos.hoy) : null),
     [datos]
   )
 
@@ -171,11 +171,14 @@ export default function FinanzasAdmin() {
     setAplicados(nuevo)
     setBorrador(nuevo)
   }
-  const verHistorial = (clienteId) => {
-    const nuevo = { ...aplicados, cliente_id: String(clienteId) }
+  // Historial completo del cliente: se quitan periodo y demás filtros,
+  // solo queda el cliente elegido.
+  const verHistorial = (clienteId, nombreCliente) => {
+    const nuevo = { ...FILTROS_VACIOS, cliente_id: String(clienteId) }
     setAplicados(nuevo)
     setBorrador(nuevo)
     setVista("pagos")
+    toast.info(`Mostrando todo el historial de pagos${nombreCliente ? ` de ${nombreCliente}` : ""}.`)
   }
 
   const exportar = async (id, formato) => {
@@ -1007,37 +1010,44 @@ function VistaPagos({ pagos, resumen, exportarProps, hoy, clienteFiltrado }) {
 }
 
 function VistaClientes({ resumen: r, exportarProps, onVerHistorial }) {
-  const situacion = (cuenta) => {
-    if (!cuenta?.ultimo_pago) return { texto: "Sin pagos", clase: "pendiente" }
-    if (cuenta.dias_vencido > 0) return { texto: `Vencido ${cuenta.dias_vencido} d`, clase: "vencido" }
-    return { texto: "Al corriente", clase: "pagado" }
-  }
   return (
     <Tarjeta
       icon={Users} titulo={`Clientes con movimientos · ${r.porCliente.length}`}
-      caption="Cobrado y pendiente dentro del periodo; la situación es el estado de cuenta al día de hoy."
+      caption="“Pago del mes” es lo cobrado en el último mes con pago de cada cliente (dentro del periodo filtrado); el total de abajo es todo lo cobrado en el periodo. Pagos, pendiente y “Último pago en el periodo” también dependen de los filtros. “Situación hoy” es el estado de cuenta actual, con la misma regla del bloqueo automático: vencido desde la fecha de corte (último pago + 1 mes)."
       exportar={<BotonesExportar id="clientes" compacto {...exportarProps} />}
     >
       {r.porCliente.length ? (
         <div className="fin-tabla-wrap">
           <table className="fin-tabla">
             <thead>
-              <tr><th>Cliente</th><th>Nivel</th><th>Tipo</th><th className="fin-num">Pagos</th><th className="fin-num">Cobrado</th><th className="fin-num">Pendiente</th><th>Último pago</th><th>Situación</th><th /></tr>
+              <tr><th>Cliente</th><th>Nivel</th><th>Tipo</th><th className="fin-num">Pagos</th><th className="fin-num">Pago del mes</th><th className="fin-num">Pendiente</th><th>Último pago<br />en el periodo</th><th>Situación hoy</th><th /></tr>
             </thead>
             <tbody>
               {r.porCliente.map((c) => {
-                const s = situacion(c.cuenta)
+                const s = situacionCuenta(c.cuenta)
                 return (
                   <tr key={c.cliente_id}>
                     <td>{c.cliente}</td>
                     <td>{nivelTexto(c.nivel)}</td>
                     <td>{tipoTexto(c.tipo_cliente)}</td>
                     <td className="fin-num">{c.pagos}</td>
-                    <td className="fin-num">{M(c.cobrado)}</td>
+                    <td className="fin-num">
+                      {c.ultimoPagoMensual ? (
+                        <>
+                          <strong>{M(c.ultimoPagoMensual.monto)}</strong>
+                          <span className="fr-cliente-sub" title={`${c.ultimoPagoMensual.pagos} ${c.ultimoPagoMensual.pagos === 1 ? "pago" : "pagos"} en ese mes · cobrado en el periodo ${M(c.cobrado)}`}>
+                            {textoMes(c.ultimoPagoMensual.mes)}{c.ultimoPagoMensual.pagos > 1 ? ` · ${c.ultimoPagoMensual.pagos} pagos` : ""}
+                          </span>
+                        </>
+                      ) : <span className="fp-sin-dato">—</span>}
+                    </td>
                     <td className="fin-num">{M(c.pendiente)}</td>
                     <td>{fechaCorta(c.ultimo_pago)}</td>
-                    <td><span className={`fin-estado fin-estado-${s.clase}`}>{s.texto}</span></td>
-                    <td><button type="button" className="fin-link" onClick={() => onVerHistorial(c.cliente_id)}>Ver historial</button></td>
+                    <td>
+                      <span className={`fin-estado fin-estado-${s.clase}`}>{s.texto}</span>
+                      {s.detalle && <span className="fr-cliente-sub">{s.detalle}</span>}
+                    </td>
+                    <td><button type="button" className="fin-link" onClick={() => onVerHistorial(c.cliente_id, c.cliente)} title="Abre Pagos con todo el historial del cliente (sin filtro de periodo)">Ver historial</button></td>
                   </tr>
                 )
               })}
@@ -1046,7 +1056,10 @@ function VistaClientes({ resumen: r, exportarProps, onVerHistorial }) {
               <tr>
                 <td colSpan={3}>Total</td>
                 <td className="fin-num">{r.numCobrados}</td>
-                <td className="fin-num">{M(r.cobrado)}</td>
+                <td className="fin-num">
+                  {M(r.cobrado)}
+                  <span className="fr-cliente-sub">cobrado en el periodo</span>
+                </td>
                 <td className="fin-num">{M(r.pendiente)}</td>
                 <td colSpan={3} />
               </tr>

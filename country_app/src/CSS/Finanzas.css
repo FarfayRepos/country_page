@@ -1505,3 +1505,6 @@
   white-space: normal;
 }
 .fp-sin-dato { color: #b5aca6; }
+
+/* Situación de clientes inactivos/bloqueados (Finanzas → Clientes) */
+.fin-estado-inactivo { background: rgba(138, 129, 124, 0.15); color: #5f5752; }

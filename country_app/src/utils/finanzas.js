@@ -54,7 +54,33 @@ export const nivelTexto = (n) => etiqueta(NIVELES, n);
 export const tipoTexto = (t) => etiqueta(TIPOS_CLIENTE, t);
 export const metodoTexto = (m) => etiqueta(METODOS, m);
 export const estadoTexto = (e) => etiqueta(ESTADOS_PAGO, e);
-export const estatusTexto = (e) => (e === "activo" ? "Activo" : e ? "Inactivo" : "-");
+export const estatusTexto = (e) => (e === "activo" ? "Activo" : e === "bloqueado" ? "Bloqueado" : e ? "Inactivo" : "-");
+
+/**
+ * Situación de la cuenta HOY (misma regla que el bloqueo automático del backend):
+ * vencido desde el día de corte (último pago + 1 mes). Los clientes que no están
+ * activos muestran su estatus en lugar del atraso.
+ * @returns {{ texto: string, clase: string, detalle: string }}
+ */
+export function situacionCuenta(cuenta) {
+  if (!cuenta) return { texto: "-", clase: "pendiente", detalle: "" }
+  if (cuenta.estatus_cliente && cuenta.estatus_cliente !== "activo") {
+    return {
+      texto: estatusTexto(cuenta.estatus_cliente),
+      clase: "inactivo",
+      detalle: cuenta.ultimo_pago ? `Último pago ${fechaCorta(cuenta.ultimo_pago)}` : "Sin pagos registrados",
+    }
+  }
+  if (!cuenta.ultimo_pago) return { texto: "Sin pagos", clase: "pendiente", detalle: "Sin fecha de corte" }
+  if (cuenta.vencido) {
+    return {
+      texto: cuenta.dias_vencido === 0 ? "Vence hoy" : `Vencido ${cuenta.dias_vencido} d`,
+      clase: "vencido",
+      detalle: `Acceso bloqueado desde ${fechaCorta(cuenta.proximo_pago)}`,
+    }
+  }
+  return { texto: "Al corriente", clase: "pagado", detalle: `Próximo corte ${fechaCorta(cuenta.proximo_pago)}` }
+}
 export const pct = (parte, total) => (total ? `${((parte / total) * 100).toFixed(1)}%` : "0%");
 
 // ---------- Gráficas ----------
@@ -175,7 +201,7 @@ const mesEtiqueta = (yyyyMm) => {
  * Calcula todos los indicadores a partir de los registros de /api/finanzas.
  * "Cobrado" = pagos con estado "pagado". "Pendiente" = pagos "pendiente" o "vencido".
  */
-export function calcularResumen(pagos = [], cuentas = []) {
+export function calcularResumen(pagos = [], cuentas = [], hoy = "") {
   const cobrados = pagos.filter((p) => p.estado === "pagado");
   const porCobrar = pagos.filter((p) => p.estado === "pendiente" || p.estado === "vencido");
   const suma = (lista) => Math.round(lista.reduce((t, p) => t + p.monto, 0) * 100) / 100;
@@ -295,13 +321,23 @@ export function calcularResumen(pagos = [], cuentas = []) {
           const n = new Set(pagados.map((p) => p.fecha.slice(0, 7))).size;
           return n ? Math.round((suma(pagados) / n) * 100) / 100 : 0;
         })(),
+        // Último pago mensual: lo cobrado en el último mes con pago dentro del periodo
+        // (sin fechas posteriores a hoy, que son errores de captura).
+        ultimoPagoMensual: (() => {
+          const validos = pagados.filter((p) => p.fecha && (!hoy || p.fecha <= hoy));
+          if (!validos.length) return null;
+          const mes = validos.reduce((max, p) => (p.fecha.slice(0, 7) > max ? p.fecha.slice(0, 7) : max), "");
+          const delMes = validos.filter((p) => p.fecha.startsWith(mes));
+          return { mes, monto: suma(delMes), pagos: delMes.length };
+        })(),
         cuenta: cuentaDe.get(clienteId) || null,
       };
     })
     .sort((a, b) => b.cobrado - a.cobrado || a.cliente.localeCompare(b.cliente));
 
   const activos = cuentas.filter((c) => c.estatus_cliente === "activo");
-  const vencidos = activos.filter((c) => c.dias_vencido !== null && c.dias_vencido > 0)
+  // Vencidos desde el día de corte (igual que el bloqueo automático).
+  const vencidos = activos.filter((c) => c.vencido)
     .sort((a, b) => b.dias_vencido - a.dias_vencido);
   const sinPagos = activos.filter((c) => !c.ultimo_pago);
 
@@ -554,13 +590,14 @@ const COL = {
     { titulo: "% del total", align: "center" },
   ],
   clientes: [
-    { titulo: "Cliente", ancho: 62 },
-    { titulo: "Nivel", ancho: 28 },
-    { titulo: "Tipo", ancho: 28 },
-    { titulo: "Pagos", ancho: 20, align: "center" },
-    { titulo: "Cobrado", ancho: 40, align: "right" },
-    { titulo: "Pendiente", ancho: 36, align: "right" },
-    { titulo: "Último pago", align: "center" },
+    { titulo: "Cliente", ancho: 54 },
+    { titulo: "Nivel", ancho: 24 },
+    { titulo: "Tipo", ancho: 24 },
+    { titulo: "Pagos", ancho: 16, align: "center" },
+    { titulo: "Cobrado", ancho: 34, align: "right" },
+    { titulo: "Pendiente", ancho: 30, align: "right" },
+    { titulo: "Último pago en el periodo", ancho: 32, align: "center" },
+    { titulo: "Situación hoy" },
   ],
 };
 
@@ -579,7 +616,7 @@ const filasTiposPdf = (r) =>
   r.porTipoCliente.map((t) => [tipoClienteTexto(t.tipo), t.clientes, t.pagos, M(t.cobrado), pct(t.cobrado, r.cobrado), M(t.pagos ? t.cobrado / t.pagos : 0)]);
 const filasMetodosPdf = (r) => r.porMetodo.map((m) => [metodoTexto(m.metodo), m.pagos, M(m.cobrado), pct(m.cobrado, r.cobrado)]);
 const filasClientesPdf = (lista) =>
-  lista.map((c) => [c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), c.pagos, M(c.cobrado), M(c.pendiente), fechaCorta(c.ultimo_pago)]);
+  lista.map((c) => [c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), c.pagos, M(c.cobrado), M(c.pendiente), fechaCorta(c.ultimo_pago), situacionCuenta(c.cuenta).texto]);
 
 const csvPagos = (lista) => ({
   columnas: ["Fecha", "Cliente", "Nivel", "Tipo de cliente", "Concepto capturado", "Categoría", "Método de pago", "Estado", "Monto (MXN)"],
@@ -727,14 +764,16 @@ export const REPORTES = [
   {
     id: "clientes",
     titulo: "Reporte de pagos por cliente",
-    descripcion: "Pagos acumulados de cada cliente en el periodo: cobrado, pendiente y último pago.",
+    descripcion: "Pagos acumulados de cada cliente en el periodo (cobrado, pendiente, último pago) y su situación al día de hoy.",
     csvTitulo: "Clientes y pagos acumulados",
     csv: (d) => ({
       archivo: archivoBase("pagos_por_cliente", d),
-      columnas: ["Cliente", "Nivel", "Tipo de cliente", "Estatus", "Pagos cobrados", "Cobrado (MXN)", "Pendiente (MXN)", "Último pago en el periodo", "Próximo vencimiento"],
+      columnas: ["Cliente", "Nivel", "Tipo de cliente", "Estatus", "Pagos cobrados", "Último pago mensual (MXN)", "Mes del último pago", "Cobrado en el periodo (MXN)", "Pendiente (MXN)", "Último pago en el periodo", "Último pago (historial)", "Fecha de corte", "Situación hoy"],
       filas: d.resumen.porCliente.map((c) => [
         c.cliente, nivelTexto(c.nivel), tipoTexto(c.tipo_cliente), estatusTexto(c.estatus_cliente), c.pagos,
-        numeroCsv(c.cobrado), numeroCsv(c.pendiente), c.ultimo_pago || "", c.cuenta?.proximo_pago || "",
+        c.ultimoPagoMensual ? numeroCsv(c.ultimoPagoMensual.monto) : "", c.ultimoPagoMensual ? textoMes(c.ultimoPagoMensual.mes) : "",
+        numeroCsv(c.cobrado), numeroCsv(c.pendiente), c.ultimo_pago || "", c.cuenta?.ultimo_pago || "",
+        c.cuenta?.proximo_pago || "", situacionCuenta(c.cuenta).texto,
       ]),
     }),
     pdf: (d) => ({
@@ -757,7 +796,8 @@ export const REPORTES = [
     pdf: (d) => {
       const cuenta = d.cuentas[0];
       const nombre = cuenta?.cliente || d.pagos[0]?.cliente || "";
-      const atraso = cuenta?.dias_vencido > 0 ? `${cuenta.dias_vencido} días de atraso` : cuenta?.ultimo_pago ? "Al corriente" : "Sin pagos registrados";
+      const sit = situacionCuenta(cuenta);
+      const atraso = sit.detalle ? `${sit.texto} · ${sit.detalle}` : sit.texto;
       return {
         ...encabezadoPdf(d, `Historial de pagos · ${nombre}`),
         conteo: plural(d.pagos.length, "registro"),
@@ -767,7 +807,7 @@ export const REPORTES = [
             titulo: "Estado de cuenta al día de hoy",
             columnas: [
               { titulo: "Nivel", ancho: 40 }, { titulo: "Tipo", ancho: 40 }, { titulo: "Estatus", ancho: 34 },
-              { titulo: "Último pago", ancho: 40, align: "center" }, { titulo: "Próximo vencimiento", ancho: 44, align: "center" }, { titulo: "Situación" },
+              { titulo: "Último pago", ancho: 40, align: "center" }, { titulo: "Fecha de corte", ancho: 44, align: "center" }, { titulo: "Situación" },
             ],
             filas: cuenta ? [[nivelTexto(cuenta.nivel), tipoTexto(cuenta.tipo_cliente), estatusTexto(cuenta.estatus_cliente), fechaCorta(cuenta.ultimo_pago), fechaCorta(cuenta.proximo_pago), atraso]] : [],
             numerar: false,

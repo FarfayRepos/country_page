@@ -7,6 +7,7 @@
 import express from 'express';
 import db from '../server/db.js';
 import { verificarToken, requiereReportesFinancieros } from '../server/auth.js';
+import { ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
 
 const router = express.Router();
 
@@ -133,8 +134,9 @@ router.get('/', async (req, res) => {
       .filter((p) => !f.concepto || p.categoria === f.concepto);
 
     // ---------- Estado de cuenta por cliente ----------
-    // Último pago "pagado" (de todo el historial) y vencimiento = último pago + 1 mes,
-    // igual que /api/users/payment-status.
+    // Estado de cuenta HOY con la misma regla que el bloqueo automático
+    // (server/bloqueoPagos.js): último pago "pagado" por fecha (sin fechas absurdas),
+    // corte = último pago + 1 mes, vencido DESDE el día de corte, en hora de Cancún.
     const cuentasCond = condicionesCliente(f);
     const [filasCuentas] = await db.query(
       `SELECT
@@ -144,13 +146,12 @@ router.get('/', async (req, res) => {
          u.tipo_nivel,
          u.tipo_cliente,
          u.estatus,
-         DATE_FORMAT(MAX(c.fecha_pago), '%Y-%m-%d') AS ultimo_pago,
-         DATE_FORMAT(DATE_ADD(MAX(c.fecha_pago), INTERVAL 1 MONTH), '%Y-%m-%d') AS proximo_pago,
-         DATEDIFF(CURDATE(), DATE_ADD(MAX(c.fecha_pago), INTERVAL 1 MONTH)) AS dias_vencido
+         DATE_FORMAT(c.fecha_pago, '%Y-%m-%d') AS ultimo_pago,
+         DATE_FORMAT(DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH), '%Y-%m-%d') AS proximo_pago,
+         DATEDIFF(${HOY_CANCUN_SQL}, DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH)) AS dias_vencido
        FROM usuarios u
-       LEFT JOIN contabilidad c ON c.cliente_id = u.id AND c.estatus_pago = 'pagado'
+       LEFT JOIN contabilidad c ON c.id = ${ultimoPagoSql('u.id')}
        WHERE ${cuentasCond.where.join(' AND ')}
-       GROUP BY u.id, u.nombre, u.apellido, u.tipo_nivel, u.tipo_cliente, u.estatus
        ORDER BY u.nombre, u.apellido`,
       cuentasCond.params
     );
@@ -163,7 +164,9 @@ router.get('/', async (req, res) => {
       estatus_cliente: r.estatus || '',
       ultimo_pago: r.ultimo_pago,
       proximo_pago: r.proximo_pago,
+      // Días desde la fecha de corte (0 = hoy es el corte). Vencido desde el día de corte.
       dias_vencido: r.dias_vencido === null ? null : Number(r.dias_vencido),
+      vencido: r.dias_vencido !== null && Number(r.dias_vencido) >= 0,
     }));
 
     // ---------- Meses con pago de cada cliente (todo el historial) ----------
@@ -177,7 +180,7 @@ router.get('/', async (req, res) => {
        JOIN usuarios u ON u.id = c.cliente_id
        WHERE ${mesesCond.where.join(' AND ')}
          AND c.estatus_pago = 'pagado'
-         AND c.fecha_pago <= CURDATE()
+         AND c.fecha_pago <= ${HOY_CANCUN_SQL}
        GROUP BY c.cliente_id, mes
        ORDER BY c.cliente_id, mes`,
       mesesCond.params
@@ -194,7 +197,8 @@ router.get('/', async (req, res) => {
       `SELECT id AS cliente_id, nombre, apellido FROM usuarios WHERE rol = 'cliente' ORDER BY nombre, apellido`
     );
 
-    const [[{ hoy }]] = await db.query(`SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS hoy`);
+    // "Hoy" en hora de Cancún (CURDATE() del servidor está en UTC).
+    const [[{ hoy }]] = await db.query(`SELECT DATE_FORMAT(${HOY_CANCUN_SQL}, '%Y-%m-%d') AS hoy`);
 
     res.json({
       hoy,
