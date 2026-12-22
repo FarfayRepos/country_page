@@ -16,7 +16,8 @@ export const ChartTooltip = ({ tip }) => (
 )
 
 // Donut de distribución
-export const MiniDonut = ({ segments, centerValue, centerLabel }) => {
+// `formato` opcional para mostrar los valores (ej. montos en pesos).
+export const MiniDonut = ({ segments, centerValue, centerLabel, formato = (v) => v }) => {
   const total = segments.reduce((s, d) => s + d.value, 0) || 1
   const radius = 44
   const stroke = 16
@@ -29,7 +30,7 @@ export const MiniDonut = ({ segments, centerValue, centerLabel }) => {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
       label: s.label,
-      value: `${s.value} (${Math.round((s.value / total) * 100)}%)`,
+      value: `${formato(s.value)} (${Math.round((s.value / total) * 100)}%)`,
     })
   }
   let offset = 0
@@ -104,7 +105,7 @@ export const MiniGauge = ({ value, color, disponibles, total }) => {
 }
 
 // Barras verticales. `unidad` opcional añade contexto al tooltip (ej. "reservas").
-export const MiniBars = ({ data, color, unidad }) => {
+export const MiniBars = ({ data, color, unidad, formato = (v) => v }) => {
   const max = Math.max(...data.map(d => d.value), 1)
   const ref = useRef(null)
   const [tip, setTip] = useState(null)
@@ -114,7 +115,7 @@ export const MiniBars = ({ data, color, unidad }) => {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
       label: d.tipLabel || d.label,
-      value: unidad ? `${d.value} ${unidad}` : d.value,
+      value: unidad ? `${formato(d.value)} ${unidad}` : formato(d.value),
     })
   }
   return (
@@ -141,13 +142,13 @@ export const MiniBars = ({ data, color, unidad }) => {
 }
 
 // Barras horizontales tipo ranking
-export const MiniHBars = ({ data, color }) => {
+export const MiniHBars = ({ data, color, formato = (v) => v }) => {
   const max = Math.max(...data.map(d => d.value), 1)
   const ref = useRef(null)
   const [tip, setTip] = useState(null)
   const show = (e, d) => {
     const rect = ref.current.getBoundingClientRect()
-    setTip({ x: e.clientX - rect.left, y: e.clientY - rect.top, label: d.label, value: d.value })
+    setTip({ x: e.clientX - rect.left, y: e.clientY - rect.top, label: d.label, value: formato(d.value) })
   }
   return (
     <div className="mini-hbars" ref={ref} onMouseLeave={() => setTip(null)}>
@@ -165,7 +166,7 @@ export const MiniHBars = ({ data, color }) => {
               style={{ width: `${(d.value / max) * 100}%`, background: d.color || color, animationDelay: `${i * 55}ms` }}
             />
           </div>
-          <span className="mini-hbar-val">{d.value}</span>
+          <span className="mini-hbar-val">{formato(d.value)}</span>
         </div>
       ))}
       {tip && <ChartTooltip tip={tip} />}

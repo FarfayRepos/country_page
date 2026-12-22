@@ -76,6 +76,26 @@ export const requiereRol =
 // Atajo para las rutas de gestión: administrador o creador de cuentas.
 export const requiereStaff = [verificarToken, requiereRol(...ROLES_STAFF)];
 
+// Únicas cuentas autorizadas a ver y exportar los reportes financieros.
+export const USUARIOS_REPORTES_FINANCIEROS = ["nash.farfay"];
+
+/**
+ * Exige que el usuario del token esté en USUARIOS_REPORTES_FINANCIEROS.
+ * Usar siempre después de verificarToken.
+ */
+export const requiereReportesFinancieros = (req, res, next) => {
+  if (!req.usuario) {
+    return res.status(401).json({ error: "Sesión requerida", codigo: "SIN_TOKEN" });
+  }
+  if (!USUARIOS_REPORTES_FINANCIEROS.includes(req.usuario.username)) {
+    return res.status(403).json({
+      error: "No tienes permisos para consultar los reportes financieros",
+      codigo: "SIN_PERMISO",
+    });
+  }
+  return next();
+};
+
 /**
  * Permite la acción al propio usuario o a alguien del staff. `obtenerId`
  * extrae de la petición el id del usuario afectado (por defecto req.params.id).

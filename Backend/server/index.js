@@ -17,6 +17,7 @@ import reservasAdminRoutes from "../routes/reservas_admin.js";
 import descansosRoutes from "../routes/descansos.js";
 import bloqueosRoutes from "../routes/bloqueos.js";
 import metricasRoutes from "../routes/metricas.js";
+import finanzasRoutes from "../routes/finanzas.js";
 import { enviarRecordatorios2h } from "../jobs/recordatorios.js";
 
 console.log("✅ Rutas importadas correctamente");
@@ -125,6 +126,7 @@ app.use("/api/reservas", reservasRoutes);
 app.use("/api/descansos", descansosRoutes);
 app.use("/api/bloqueos", bloqueosRoutes);
 app.use("/api/metricas", metricasRoutes);
+app.use("/api/finanzas", finanzasRoutes);
 
 // ========================
 // Manejo de errores
@@ -157,13 +159,20 @@ async function autoCompletarReservasPasadas() {
   }
 }
 
-// Ejecutar al arrancar y luego cada 5 minutos
-autoCompletarReservasPasadas();
-setInterval(autoCompletarReservasPasadas, 30 * 60 * 1000);
+// Tareas automáticas. Con DESACTIVAR_TAREAS=1 (solo en el .env local) no se
+// ejecutan: la base de datos es la de producción y, sin correo real, los
+// recordatorios quedarían marcados como enviados sin llegar a los clientes.
+if (process.env.DESACTIVAR_TAREAS === "1") {
+  console.log("⏸️  Tareas automáticas desactivadas (DESACTIVAR_TAREAS=1)");
+} else {
+  // Auto-completar reservas: al arrancar y luego cada 30 minutos
+  autoCompletarReservasPasadas();
+  setInterval(autoCompletarReservasPasadas, 30 * 60 * 1000);
 
-// Recordatorios ~2h antes de cada clase: ejecutar al arrancar y cada 10 minutos.
-enviarRecordatorios2h();
-setInterval(enviarRecordatorios2h, 10 * 60 * 1000);
+  // Recordatorios ~2h antes de cada clase: ejecutar al arrancar y cada 10 minutos.
+  enviarRecordatorios2h();
+  setInterval(enviarRecordatorios2h, 10 * 60 * 1000);
+}
 
 // ========================
 // Iniciar servidor

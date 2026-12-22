@@ -11,6 +11,28 @@ export const guardarSesion = ({ user, token }) => {
 
 export const obtenerToken = () => sessionStorage.getItem(CLAVE_TOKEN);
 
+/**
+ * Username guardado en el token de sesión (el objeto `user` no lo trae).
+ * Solo sirve para decidir qué mostrar en pantalla: el permiso real lo valida
+ * el backend al verificar la firma del token.
+ */
+export const obtenerUsernameToken = () => {
+  const token = obtenerToken();
+  if (!token) return null;
+  try {
+    const base64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const json = decodeURIComponent(
+      atob(base64)
+        .split("")
+        .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`)
+        .join("")
+    );
+    return JSON.parse(json).username || null;
+  } catch {
+    return null;
+  }
+};
+
 export const obtenerUsuario = () => {
   const crudo = sessionStorage.getItem(CLAVE_USUARIO);
   if (!crudo) return null;

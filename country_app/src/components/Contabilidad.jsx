@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react"
 import ReactDOM from "react-dom"
 import "../CSS/Contabilidad.css"
 import LogoutButton from './LogoutBoton'
-import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit, Copy, ChevronLeft, ChevronRight, Users, UserCheck, UserX, PawPrint, GraduationCap, CalendarDays, CalendarPlus, Ban, CalendarCheck, LayoutGrid, BarChart3, Home, ArrowRight, Bell, Mail, Send, Trash2 } from "lucide-react"
+import { UserPlus, Eye, XCircle, CheckCircle, Loader, Search, History, AlertTriangle, Clock, AlertCircle, Edit, Copy, ChevronLeft, ChevronRight, Users, UserCheck, UserX, PawPrint, GraduationCap, CalendarDays, CalendarPlus, Ban, CalendarCheck, LayoutGrid, BarChart3, Home, ArrowRight, Bell, Mail, Send, Trash2, Wallet } from "lucide-react"
 import { exportarClientesPdf } from "../utils/exportarClientesPdf";
 import BotonDescargarPdf from "./BotonDescargarPdf";
 import { formatearMoneda, MONEDA } from "../utils/moneda";
@@ -20,10 +20,15 @@ import DashboardCaballos from "./administrador/DashboardCaballos";
 import AjusteEspacios from "./administrador/AjusteEspacios";
 import ErrorBoundary from "./ErrorBoundary";
 import InicioAnalisis from "./administrador/InicioAnalisis";
+import FinanzasAdmin from "./administrador/FinanzasAdmin";
+import { obtenerUsernameToken } from "../utils/sesion";
+import { USUARIOS_REPORTES_FINANCIEROS } from "../utils/finanzas";
 import logo from "../img/logo.jpeg";
 
 const MembershipAdminDashboard = () => {
   useRoleGuard(['administrador', 'contabilidad']);
+  // Finanzas solo se muestra a las cuentas autorizadas (el backend lo valida también).
+  const puedeVerFinanzas = USUARIOS_REPORTES_FINANCIEROS.includes(obtenerUsernameToken());
 
   const [members, setMembers] = useState([])
   const [searchTerm, setSearchTerm] = useState("")
@@ -1220,7 +1225,8 @@ const MembershipAdminDashboard = () => {
             { key: 'disponibilidad', label: 'Disponibilidad', icon: CalendarCheck },
             { key: 'espacios', label: 'Espacios', icon: LayoutGrid },
             { key: 'metricas', label: 'Métricas', icon: BarChart3 },
-            { key: 'metricascab', label: 'Métricas Caballos', icon: BarChart3 }
+            { key: 'metricascab', label: 'Métricas Caballos', icon: BarChart3 },
+            ...(puedeVerFinanzas ? [{ key: 'finanzas', label: 'Finanzas', icon: Wallet }] : [])
           ].map(tab => {
             const TabIcon = tab.icon
             return (
@@ -1688,6 +1694,14 @@ const MembershipAdminDashboard = () => {
         <div className="tab-content">
           <ErrorBoundary>
             <DashboardCaballos />
+          </ErrorBoundary>
+        </div>
+      )}
+
+      {activeTab === "finanzas" && puedeVerFinanzas && (
+        <div className="tab-content">
+          <ErrorBoundary>
+            <FinanzasAdmin />
           </ErrorBoundary>
         </div>
       )}
