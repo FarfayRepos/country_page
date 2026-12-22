@@ -19,7 +19,7 @@ import bloqueosRoutes from "../routes/bloqueos.js";
 import metricasRoutes from "../routes/metricas.js";
 import finanzasRoutes from "../routes/finanzas.js";
 import historialRoutes from "../routes/historial.js";
-import { bloqueoPorPago, registrarBloqueosDelDia } from "./bloqueoPagos.js";
+import { bloqueoPorPago, revisarInactivoPorPago, registrarBloqueosDelDia } from "./bloqueoPagos.js";
 import { enviarRecordatorios2h } from "../jobs/recordatorios.js";
 
 console.log("✅ Rutas importadas correctamente");
@@ -67,7 +67,24 @@ app.post("/api/login", async (req, res) => {
     }
 
     const user = rows[0];
-    const estado = (user.estatus || "").toLowerCase();
+    let estado = (user.estatus || "").toLowerCase();
+
+    // Cliente inactivo por el bloqueo automático de pago (no por el personal):
+    // si ya pagó se reactiva aquí mismo; si no, se le explica el motivo.
+    if (estado === "inactivo") {
+      const porPago = await revisarInactivoPorPago(user);
+      if (porPago?.reactivado) {
+        estado = "activo";
+        user.estatus = "activo";
+      } else if (porPago?.mensaje) {
+        return res.status(403).json({
+          mensaje: porPago.mensaje,
+          codigo: "PAGO_VENCIDO",
+          corte: porPago.corte,
+          estatus: user.estatus,
+        });
+      }
+    }
 
     // SOLO los usuarios ACTIVOS pueden iniciar sesión.
     // Para cualquier otro estado (inactivo, bloqueado, pendiente, etc.) NO se
@@ -80,7 +97,7 @@ app.post("/api/login", async (req, res) => {
           mensaje: bloqueo.mensaje,
           codigo: "PAGO_VENCIDO",
           corte: bloqueo.corte,
-          estatus: user.estatus,
+          estatus: "inactivo",
         });
       }
 

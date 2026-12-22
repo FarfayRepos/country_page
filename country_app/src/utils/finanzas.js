@@ -64,6 +64,14 @@ export const estatusTexto = (e) => (e === "activo" ? "Activo" : e === "bloqueado
  */
 export function situacionCuenta(cuenta) {
   if (!cuenta) return { texto: "-", clase: "pendiente", detalle: "" }
+  // Inactivo por el bloqueo automático de pago: se muestra el atraso.
+  if (cuenta.bloqueo_pago && cuenta.vencido) {
+    return {
+      texto: cuenta.dias_vencido === 0 ? "Vence hoy" : `Vencido ${cuenta.dias_vencido} d`,
+      clase: "vencido",
+      detalle: `Inactivo por falta de pago desde ${fechaCorta(cuenta.proximo_pago)}`,
+    }
+  }
   if (cuenta.estatus_cliente && cuenta.estatus_cliente !== "activo") {
     return {
       texto: estatusTexto(cuenta.estatus_cliente),
@@ -336,8 +344,8 @@ export function calcularResumen(pagos = [], cuentas = [], hoy = "") {
     .sort((a, b) => b.cobrado - a.cobrado || a.cliente.localeCompare(b.cliente));
 
   const activos = cuentas.filter((c) => c.estatus_cliente === "activo");
-  // Vencidos desde el día de corte (igual que el bloqueo automático).
-  const vencidos = activos.filter((c) => c.vencido)
+  // Vencidos desde el día de corte: activos, o inactivos por el bloqueo automático de pago.
+  const vencidos = cuentas.filter((c) => c.vencido && (c.estatus_cliente === "activo" || c.bloqueo_pago))
     .sort((a, b) => b.dias_vencido - a.dias_vencido);
   const sinPagos = activos.filter((c) => !c.ultimo_pago);
 
@@ -823,7 +831,7 @@ export const REPORTES = [
   {
     id: "pendientes",
     titulo: "Reporte de pagos pendientes y vencidos",
-    descripcion: "Pagos registrados como pendientes o vencidos, y clientes activos con la mensualidad vencida hoy.",
+    descripcion: "Pagos registrados como pendientes o vencidos, y clientes con la mensualidad vencida hoy (activos o inactivos por falta de pago).",
     csvTitulo: "Pagos pendientes y vencidos",
     csv: (d) => {
       const r = d.resumen;
@@ -854,7 +862,7 @@ export const REPORTES = [
             pie: { texto: "Total pendiente", columna: 4, valor: M(r.pendiente) },
           },
           {
-            titulo: `Clientes activos con mensualidad vencida al día de hoy  ·  ${r.vencidos.length}`,
+            titulo: `Clientes con mensualidad vencida al día de hoy (activos o inactivos por falta de pago)  ·  ${r.vencidos.length}`,
             columnas: [
               { titulo: "Cliente", ancho: 76 }, { titulo: "Nivel", ancho: 34 }, { titulo: "Último pago", ancho: 38, align: "center" },
               { titulo: "Venció el", ancho: 38, align: "center" }, { titulo: "Días de atraso", align: "center" },

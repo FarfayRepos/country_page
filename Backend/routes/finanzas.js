@@ -7,7 +7,7 @@
 import express from 'express';
 import db from '../server/db.js';
 import { verificarToken, requiereReportesFinancieros } from '../server/auth.js';
-import { ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
+import { ultimoPagoSql, HOY_CANCUN_SQL, clientesBloqueadosPorPago } from '../server/bloqueoPagos.js';
 
 const router = express.Router();
 
@@ -156,6 +156,9 @@ router.get('/', async (req, res) => {
       cuentasCond.params
     );
 
+    // Clientes que están inactivos por el bloqueo automático de pago (no por el personal).
+    const bloqueadosPago = await clientesBloqueadosPorPago();
+
     const cuentas = filasCuentas.map((r) => ({
       cliente_id: r.cliente_id,
       cliente: nombre(r),
@@ -167,6 +170,7 @@ router.get('/', async (req, res) => {
       // Días desde la fecha de corte (0 = hoy es el corte). Vencido desde el día de corte.
       dias_vencido: r.dias_vencido === null ? null : Number(r.dias_vencido),
       vencido: r.dias_vencido !== null && Number(r.dias_vencido) >= 0,
+      bloqueo_pago: bloqueadosPago.has(r.cliente_id),
     }));
 
     // ---------- Meses con pago de cada cliente (todo el historial) ----------
