@@ -1520,7 +1520,8 @@
 .hx-flecha:hover:not(:disabled) { border-color: #6b4a2b; }
 .hx-flecha:disabled { opacity: 0.35; cursor: default; }
 .hx-fecha-input { padding: 0 0.75rem; font: inherit; font-size: 0.95rem; }
-.hx-actualizar { height: 40px; display: inline-flex; align-items: center; gap: 0.4rem; }
+.hx-actualizar, .hx-descargar { height: 40px; display: inline-flex; align-items: center; gap: 0.4rem; }
+.hx-dia { flex-wrap: wrap; justify-content: flex-end; }
 
 .hx-card { background: #fff; border: 1px solid var(--hx-borde); border-radius: 16px; padding: 1.1rem 1.25rem; }
 .hx-resumen { margin-bottom: 1rem; }
@@ -1599,7 +1600,7 @@
   .hx-cuerpo { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
-  .hx-dia { width: 100%; }
+  .hx-dia { width: 100%; justify-content: flex-start; }
   .hx-fecha-input { flex: 1; min-width: 0; }
   .hx-grupo-cabeza { flex-direction: column; align-items: stretch; }
   /* Tablas como tarjetas en celular */

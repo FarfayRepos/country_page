@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
+import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw, FileSpreadsheet, FileText } from "lucide-react"
+import { toast } from "react-toastify"
 import "../../CSS/Contabilidad.css"
 import "../../CSS/DashboardCaballos.css"
 import "../../CSS/Finanzas.css"
 import { puedeVerHistorial } from "../../utils/historial"
+import { descargarCsv } from "../../utils/csv"
+import { generarReportePdf } from "../../utils/reportePdf"
 
 // Historial de cambios (tabla `historial`), revisado por día.
 // Solo visible para USUARIOS_HISTORIAL; el backend también lo valida.
@@ -169,6 +172,51 @@ function FilaRecuperado({ r }) {
   )
 }
 
+// ---------- Exportación (CSV / PDF) del día elegido ----------
+// "05/11/2026" → "2026-11-05" (formato que Excel reconoce como fecha)
+const fechaIso = (txt) => {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(txt || "")
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : ""
+}
+const TIPO_TEXTO = { estatus: "Cambio de estatus", bloqueo: "Bloqueo por falta de pago", recuperado: "Acceso recuperado por pago", otro: "Otro" }
+const PAGO_TEXTO = { realizado: "Sí", pendiente: "No", sin_pagos: "Sin pagos" }
+
+// Un movimiento como datos planos (los mismos que se ven en pantalla).
+function filaPlana(r) {
+  const d = interpretar(r.accion)
+  const p = d.tipo === "estatus" ? pagoDeCambio(d, r.pago_actual) : null
+  return {
+    fecha: r.fecha.slice(0, 10),
+    hora: hora(r.fecha),
+    tipo: d.tipo,
+    clienteId: d.clienteId ? Number(d.clienteId) : "",
+    cliente: nombrePropio(d.cliente),
+    de: ESTATUS_TEXTO[d.de] || d.de || "",
+    a: ESTATUS_TEXTO[d.a] || d.a || d.notaEstatus || "",
+    ultimoPago: p ? p.ultimoPago : d.ultimoPago,
+    actualizoPago: p ? PAGO_TEXTO[p.estado] || "" : "",
+    vencio: p ? (p.estado === "pendiente" ? p.corte : "") : d.corte,
+    proximoCorte: p ? (p.estado === "realizado" ? p.corte : "") : d.nuevoCorte,
+    datoPago: p && p.estado ? (p.guardado ? "Al momento del cambio" : "Situación actual") : "",
+    quien: quien(r),
+    estado: p?.estado || "",
+  }
+}
+
+// Clientes cuyo último cambio de estatus del día fue reactivarlos sin haber pagado.
+function reactivadosSinPago(registrosEstatus) {
+  const lista = []
+  const vistos = new Set()
+  registrosEstatus.forEach((r) => {
+    const d = interpretar(r.accion)
+    if (!d.clienteId || vistos.has(d.clienteId)) return
+    vistos.add(d.clienteId)
+    const p = pagoDeCambio(d, r.pago_actual)
+    if (d.a === "activo" && p.estado === "pendiente") lista.push({ id: r.id, clienteId: d.clienteId, nombre: nombrePropio(d.cliente), vencio: p.corte })
+  })
+  return lista
+}
+
 const SECCIONES = {
   bloqueo: { titulo: "bloqueos por pago", nota: "Agrupados para que no oculten los cambios hechos a mano.", columnas: ["Hora", "Cliente", "Cambio", "Último pago", "Venció"], Fila: FilaBloqueo },
   recuperado: { titulo: "accesos recuperados", nota: "Clientes que volvieron a tener acceso al registrar su pago.", columnas: ["Hora", "Cliente", "Cambio", "Último pago", "Nuevo corte", "Registró el pago"], Fila: FilaRecuperado },
@@ -186,6 +234,7 @@ export default function HistorialAdmin() {
   const [abiertas, setAbiertas] = useState({ bloqueo: false, recuperado: false })
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState(null)
+  const [exportando, setExportando] = useState("")
   const abiertasRef = useRef(abiertas)
   abiertasRef.current = abiertas
 
@@ -268,15 +317,85 @@ export default function HistorialAdmin() {
   const estatus = listas.estatus?.registros || []
 
   // Revisar: clientes cuyo último cambio del día fue reactivarlos sin haber pagado.
-  const revisar = []
-  const vistos = new Set()
-  estatus.forEach((r) => {
-    const d = interpretar(r.accion)
-    if (!d.clienteId || vistos.has(d.clienteId)) return
-    vistos.add(d.clienteId)
-    const p = pagoDeCambio(d, r.pago_actual)
-    if (d.a === "activo" && p.estado === "pendiente") revisar.push({ id: r.id, nombre: nombrePropio(d.cliente), vencio: p.corte })
-  })
+  const revisar = reactivadosSinPago(estatus)
+
+  // Descarga TODOS los movimientos del día elegido (con la búsqueda aplicada),
+  // pidiéndolos al servidor, que valida que la cuenta tenga acceso al historial.
+  const exportar = async (formato) => {
+    setExportando(formato)
+    try {
+      const porTipo = {}
+      for (const tipo of ["estatus", "bloqueo", "recuperado"]) {
+        const lista = []
+        for (let pagina = 1; ; pagina++) {
+          const r = await pedir(tipo, pagina)
+          lista.push(...r.registros)
+          if (!r.registros.length || lista.length >= r.total) break
+        }
+        porTipo[tipo] = lista
+      }
+      const todos = [...porTipo.estatus, ...porTipo.bloqueo, ...porTipo.recuperado]
+      if (!todos.length) { toast.info("No hay movimientos para descargar en este día."); return }
+      const base = `historial_${diaReal}${q ? "_busqueda" : ""}`
+
+      if (formato === "csv") {
+        const filas = todos
+          .sort((x, y) => (x.fecha < y.fecha ? 1 : x.fecha > y.fecha ? -1 : y.id - x.id))
+          .map(filaPlana)
+          .map((f) => [f.fecha, f.hora, TIPO_TEXTO[f.tipo], f.clienteId, f.cliente, f.de, f.a, f.actualizoPago,
+            fechaIso(f.ultimoPago), fechaIso(f.vencio), fechaIso(f.proximoCorte), f.datoPago, f.quien])
+        descargarCsv(base, ["Fecha", "Hora", "Tipo de movimiento", "ID cliente", "Cliente", "Estatus anterior", "Estatus nuevo",
+          "¿Actualizó pago?", "Último pago", "Venció", "Próximo corte", "Dato de pago", "Hecho por"], filas)
+      } else {
+        const plano = (lista) => lista.map(filaPlana)
+        const est = plano(porTipo.estatus)
+        const blo = plano(porTipo.bloqueo)
+        const rec = plano(porTipo.recuperado)
+        const sinPago = reactivadosSinPago(porTipo.estatus)
+        // La fuente del PDF (Helvetica) no tiene "→".
+        const cambio = (f) => (f.de ? `${f.de} -> ${f.a}` : f.a || "-")
+        const pagoTxt = (f) => [f.actualizoPago || "-", f.vencio && `venció ${f.vencio}`, f.proximoCorte && `próximo corte ${f.proximoCorte}`,
+          f.datoPago === "Situación actual" && "(situación actual)"].filter(Boolean).join(" · ")
+        const secciones = [
+          sinPago.length && { titulo: `Revisar: reactivados con pago vencido  ·  ${sinPago.length}`, numerar: false,
+            columnas: [{ titulo: "Cliente" }, { titulo: "ID", ancho: 18, align: "center" }, { titulo: "Venció", ancho: 40 }],
+            filas: sinPago.map((x) => [x.nombre, `#${x.clienteId}`, x.vencio || "-"]) },
+          est.length && { titulo: `Cambios de estatus  ·  ${est.length}`,
+            columnas: [{ titulo: "Hora", ancho: 16 }, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 42 }, { titulo: "Último pago", ancho: 26 },
+              { titulo: "¿Actualizó pago?", ancho: 62 }, { titulo: "Hecho por", ancho: 34 }],
+            filas: est.map((f) => [f.hora, `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "Sin pagos", pagoTxt(f), f.quien]) },
+          blo.length && { titulo: `Bloqueos por falta de pago  ·  ${blo.length}`,
+            columnas: [{ titulo: "Hora", ancho: 16 }, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 42 }, { titulo: "Último pago", ancho: 30 }, { titulo: "Venció", ancho: 30 }],
+            filas: blo.map((f) => [f.hora, `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "Sin pagos", f.vencio || "-"]) },
+          rec.length && { titulo: `Accesos recuperados por pago  ·  ${rec.length}`,
+            columnas: [{ titulo: "Hora", ancho: 16 }, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 60 }, { titulo: "Último pago", ancho: 28 },
+              { titulo: "Nuevo corte", ancho: 28 }, { titulo: "Registró el pago", ancho: 34 }],
+            filas: rec.map((f) => [f.hora, `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "-", f.proximoCorte || "-", f.quien]) },
+        ].filter(Boolean)
+        await generarReportePdf({
+          titulo: "Historial de cambios",
+          periodo: tituloDia(diaReal),
+          filtros: q ? [`Búsqueda: "${q}"`] : [],
+          conteo: `${todos.length} ${todos.length === 1 ? "movimiento" : "movimientos"}`,
+          indicadores: [
+            { etiqueta: "Movimientos", valor: todos.length },
+            { etiqueta: "Bloqueos por pago", valor: blo.length },
+            { etiqueta: "Cambios de estatus", valor: est.length },
+            { etiqueta: "Accesos recuperados", valor: rec.length },
+            { etiqueta: "Reactivados con pago vencido", valor: sinPago.length },
+          ],
+          secciones,
+          vacio: "No hay movimientos en este día.",
+          archivo: base,
+        })
+      }
+      toast.success(`${formato.toUpperCase()} descargado (${todos.length} ${todos.length === 1 ? "movimiento" : "movimientos"}).`)
+    } catch (e) {
+      toast.error(e.message || "No se pudo generar el archivo.")
+    } finally {
+      setExportando("")
+    }
+  }
 
   return (
     <div className="fin-wrap hx">
@@ -292,6 +411,14 @@ export default function HistorialAdmin() {
           <input type="date" className="hx-fecha-input" max={hoy} value={diaReal} onChange={(e) => elegirDia(e.target.value)} aria-label="Día a revisar" />
           <button type="button" className="hx-flecha" onClick={() => elegirDia(moverDia(diaReal, 1))} disabled={diaReal >= hoy} aria-label="Día siguiente">
             <ChevronRight size={18} />
+          </button>
+          <button type="button" className="fin-btn fin-btn-csv hx-descargar" onClick={() => exportar("csv")}
+            disabled={Boolean(exportando) || !totalDia} title="Descargar en CSV (Excel) todos los movimientos de este día">
+            <FileSpreadsheet size={15} /> {exportando === "csv" ? "…" : "CSV"}
+          </button>
+          <button type="button" className="fin-btn fin-btn-pdf hx-descargar" onClick={() => exportar("pdf")}
+            disabled={Boolean(exportando) || !totalDia} title="Descargar en PDF todos los movimientos de este día">
+            <FileText size={15} /> {exportando === "pdf" ? "Generando…" : "PDF"}
           </button>
           <button type="button" className="fin-btn fin-btn-primary hx-actualizar" onClick={() => cargar()} disabled={cargando}>
             {cargando && <RefreshCw size={15} className="fin-spin" />} Actualizar
