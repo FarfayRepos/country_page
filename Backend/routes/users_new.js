@@ -1,7 +1,7 @@
 import express from 'express';
 import db from '../server/db.js';
 import { registrarHistorial } from '../server/historial.js';
-import { bloqueoPorPago, registrarRecuperacion, ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
+import { bloqueoPorPago, registrarRecuperacion, textoSituacionPago, ultimoPagoSql, HOY_CANCUN_SQL } from '../server/bloqueoPagos.js';
 import {
   verificarToken,
   requiereStaff,
@@ -728,10 +728,13 @@ router.patch('/update-status/:id', requiereStaff, async (req, res) => {
 
     if (previo.estatus !== nuevo) {
       const nombreUsuario = `${previo.nombre || ''} ${previo.apellido || ''}`.trim();
+      // Clientes: situación de pago en ese momento (¿quedó inactivo por falta de pago?, ¿ya pagó?).
+      const pago = previo.rol === 'cliente' ? await textoSituacionPago(id) : '';
       await registrarHistorial(
         req.usuario?.id,
         `Cambio de estatus · ${previo.rol || 'usuario'} #${id} (${nombreUsuario}): ` +
-          `${previo.estatus || 'sin estatus'} → ${nuevo} · por ${req.usuario?.username || 'desconocido'} (${req.usuario?.rol || '-'})`
+          `${previo.estatus || 'sin estatus'} → ${nuevo}${pago ? ` · ${pago}` : ''} · ` +
+          `por ${req.usuario?.username || 'desconocido'} (${req.usuario?.rol || '-'})`
       );
     }
 

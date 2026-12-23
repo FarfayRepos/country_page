@@ -79,7 +79,7 @@ const prefijo = (texto, clienteId) => `${texto} · cliente #${clienteId} · `;
 const prefijoCambioManual = (clienteId) => `Cambio de estatus · cliente #${clienteId} (`;
 const escaparLike = (t) => t.replace(/[\\%_]/g, "\\$&");
 
-/** Último evento de acceso del cliente: { tipo: "bloqueo" | "recuperado", id } o null. */
+/** Último evento de acceso del cliente: { tipo: "bloqueo" | "recuperado", id, accion } o null. */
 async function ultimoEventoAcceso(clienteId) {
   const [filas] = await db.query(
     `SELECT id, accion FROM historial
@@ -88,7 +88,49 @@ async function ultimoEventoAcceso(clienteId) {
     [escaparLike(prefijo(TEXTO_BLOQUEO, clienteId)), escaparLike(prefijo(TEXTO_RECUPERADO, clienteId))]
   );
   if (!filas.length) return null;
-  return { tipo: filas[0].accion.startsWith(TEXTO_BLOQUEO) ? "bloqueo" : "recuperado", id: filas[0].id };
+  return { tipo: filas[0].accion.startsWith(TEXTO_BLOQUEO) ? "bloqueo" : "recuperado", id: filas[0].id, accion: filas[0].accion };
+}
+
+/**
+ * Texto con la situación de pago de un cliente, para dejarla en el historial
+ * cuando el personal le cambia el estatus. Segmentos separados por " · ":
+ *   "inactivo por falta de pago (corte dd/mm/aaaa)"  ← si su inactividad venía del bloqueo
+ *   "pago realizado · último pago dd/mm/aaaa · próximo corte dd/mm/aaaa"
+ *   "pago pendiente · último pago dd/mm/aaaa · venció dd/mm/aaaa"
+ *   "sin pagos registrados"
+ * Nunca lanza error: si falla devuelve "".
+ */
+export async function textoSituacionPago(clienteId) {
+  try {
+    const [s, ev] = await Promise.all([situacionPago(clienteId), ultimoEventoAcceso(clienteId)]);
+    const partes = [];
+    if (ev?.tipo === "bloqueo") {
+      const corte = /· corte (\S+) ·/.exec(ev.accion)?.[1];
+      partes.push(`inactivo por falta de pago${corte ? ` (corte ${corte})` : ""}`);
+    }
+    if (!s.ultimoPago) partes.push("sin pagos registrados");
+    else if (s.bloqueado) partes.push("pago pendiente", `último pago ${fechaCorta(s.ultimoPago)}`, `venció ${fechaCorta(s.corte)}`);
+    else partes.push("pago realizado", `último pago ${fechaCorta(s.ultimoPago)}`, `próximo corte ${fechaCorta(s.corte)}`);
+    return partes.join(" · ");
+  } catch (err) {
+    console.error("⚠️ No se pudo leer la situación de pago del cliente", clienteId, err.message);
+    return "";
+  }
+}
+
+/** Situación de pago actual en datos (para mostrarla en registros viejos del historial). */
+export async function situacionPagoActual(clienteId) {
+  try {
+    const [s, ev] = await Promise.all([situacionPago(clienteId), ultimoEventoAcceso(clienteId)]);
+    return {
+      estado: !s.ultimoPago ? "sin_pagos" : s.bloqueado ? "pendiente" : "realizado",
+      ultimoPago: s.ultimoPago ? fechaCorta(s.ultimoPago) : "",
+      corte: s.corte ? fechaCorta(s.corte) : "",
+      porPago: ev?.tipo === "bloqueo",
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** ¿El personal cambió a mano el estatus del cliente después del evento `eventoId`? */

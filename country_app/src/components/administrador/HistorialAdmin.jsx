@@ -1,42 +1,51 @@
-import { useCallback, useEffect, useState } from "react"
-import { History, RefreshCw, Search, Lock, LockOpen, UserCog, Bot, ArrowRight, CalendarClock, Receipt } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
 import "../../CSS/Contabilidad.css"
 import "../../CSS/DashboardCaballos.css"
 import "../../CSS/Finanzas.css"
 import { puedeVerHistorial } from "../../utils/historial"
 
-// Historial de cambios (tabla `historial`): quién hizo qué y cuándo.
+// Historial de cambios (tabla `historial`), revisado por día.
 // Solo visible para USUARIOS_HISTORIAL; el backend también lo valida.
 
 const API = "https://elrefugiocountryclub.com/api/api/historial"
-const FILTROS_VACIOS = { desde: "", hasta: "", usuario_id: "", tipo: "", q: "" }
-
-// Tipos de movimiento: etiqueta, ícono y estilo.
-const TIPOS = {
-  estatus: { titulo: "Cambio de estatus", filtro: "Cambios de estatus", icono: UserCog },
-  bloqueo: { titulo: "Bloqueo por falta de pago", filtro: "Bloqueos por pago", icono: Lock },
-  recuperado: { titulo: "Acceso recuperado por pago", filtro: "Accesos recuperados", icono: LockOpen },
-  otro: { titulo: "Movimiento", filtro: "Otros", icono: History },
-}
-
+const POR_PAGINA = 100
+// Cada cuánto se vuelve a consultar (para ver los cambios del día al momento).
+const REFRESCO_MS = 60 * 1000
 const ESTATUS_TEXTO = { activo: "Activo", inactivo: "Inactivo", bloqueado: "Bloqueado" }
 
 /**
  * Convierte el texto de `accion` en datos para mostrarlos por separado.
  * Formatos (separados por " · "):
- *   Cambio de estatus · cliente #ID (Nombre): activo → inactivo · por usuario (rol)
+ *   Cambio de estatus · cliente #ID (Nombre): activo → inactivo · [inactivo por falta de pago (corte F)]
+ *     · [pago realizado | pago pendiente | sin pagos registrados] · [último pago F] · [próximo corte F | venció F] · por usuario (rol)
  *   Bloqueo automático por falta de pago · cliente #ID · corte F · Nombre · último pago F · [estatus a → b] · por Sistema
  *   Acceso recuperado por pago registrado · cliente #ID · Nombre · nuevo corte F · último pago F · [estatus …] · por usuario
  */
 function interpretar(accion = "") {
   const partes = accion.split(" · ")
   const cabeza = partes[0]
-  const d = { tipo: "otro", texto: accion, cliente: "", clienteId: "", de: "", a: "", corte: "", nuevoCorte: "", ultimoPago: "", notaEstatus: "", sinPagos: false }
+  const d = {
+    tipo: "otro", texto: accion, cliente: "", clienteId: "", de: "", a: "", corte: "", nuevoCorte: "", ultimoPago: "",
+    notaEstatus: "", sinPagos: false, pago: "", vencio: "", porPago: false, cortePorPago: "",
+  }
 
   if (cabeza === "Cambio de estatus") {
     const m = /^(\w+) #(\d+) \((.*)\): (\S+) → (\S+)$/.exec(partes[1] || "")
     if (!m) return d
-    return { ...d, tipo: "estatus", rol: m[1], clienteId: m[2], cliente: m[3], de: m[4], a: m[5] }
+    Object.assign(d, { tipo: "estatus", rol: m[1], clienteId: m[2], cliente: m[3], de: m[4], a: m[5] })
+    // Situación de pago guardada al momento del cambio (registros nuevos)
+    partes.slice(2).forEach((p) => {
+      let x
+      if ((x = /^inactivo por falta de pago(?: \(corte (.+)\))?$/.exec(p))) { d.porPago = true; d.cortePorPago = x[1] || "" }
+      else if (p === "pago realizado") d.pago = "realizado"
+      else if (p === "pago pendiente") d.pago = "pendiente"
+      else if (p === "sin pagos registrados") d.pago = "sin_pagos"
+      else if ((x = /^último pago (.+)$/.exec(p))) d.ultimoPago = x[1]
+      else if ((x = /^próximo corte (.+)$/.exec(p))) d.nuevoCorte = x[1]
+      else if ((x = /^venció (.+)$/.exec(p))) d.vencio = x[1]
+    })
+    return d
   }
   if (cabeza.startsWith("Bloqueo automático")) d.tipo = "bloqueo"
   else if (cabeza.startsWith("Acceso recuperado")) d.tipo = "recuperado"
@@ -61,110 +70,165 @@ function interpretar(accion = "") {
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"]
 const hora = (txt) => (txt || "").slice(11, 16)
-const diaIso = (txt) => (txt || "").slice(0, 10)
 const hoyCancun = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10)
+const moverDia = (iso, n) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+
+// "Ayer, martes 22 de diciembre de 2026"
 function tituloDia(iso) {
-  if (!iso) return "Sin fecha"
   const hoy = hoyCancun()
-  const ayer = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10)
   const [a, m, d] = iso.split("-").map(Number)
-  const fecha = new Date(Date.UTC(a, m - 1, d))
-  const largo = `${DIAS[fecha.getUTCDay()]} ${d} de ${MESES[m - 1]} de ${a}`
-  if (iso === hoy) return `Hoy · ${largo}`
-  if (iso === ayer) return `Ayer · ${largo}`
+  const largo = `${DIAS[new Date(Date.UTC(a, m - 1, d)).getUTCDay()]} ${d} de ${MESES[m - 1]} de ${a}`
+  if (iso === hoy) return `Hoy, ${largo}`
+  if (iso === moverDia(hoy, -1)) return `Ayer, ${largo}`
   return largo.charAt(0).toUpperCase() + largo.slice(1)
 }
 
-const iniciales = (texto = "") =>
-  texto.replace(/[._-]+/g, " ").trim().split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() || "").join("") || "?"
-
-function PildoraEstatus({ valor }) {
-  if (!valor) return null
-  return <span className={`hs-pill hs-pill-${valor}`}>{ESTATUS_TEXTO[valor] || valor}</span>
+// "05/11/2026" → "5/noviembre/2026"
+function fechaLarga(txt) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(txt || "")
+  return m ? `${Number(m[1])}/${MESES[Number(m[2]) - 1]}/${m[3]}` : txt || ""
 }
 
-function Movimiento({ r }) {
-  const d = interpretar(r.accion)
-  const t = TIPOS[d.tipo]
-  const Icono = t.icono
-  const esSistema = !r.usuario_id
+// "ALBERTO MAURER BUDIB" → "Alberto Maurer Budib"
+const nombrePropio = (txt = "") =>
+  txt.toLocaleLowerCase("es-MX").replace(/(^|[\s-])(\p{L})/gu, (_, sep, letra) => sep + letra.toLocaleUpperCase("es-MX"))
 
+/**
+ * Situación de pago de un cambio de estatus: la guardada al momento del cambio,
+ * o en registros viejos (sin ese dato) la actual del cliente.
+ */
+function pagoDeCambio(d, actual) {
+  if (d.pago) {
+    return { estado: d.pago, ultimoPago: d.ultimoPago, corte: d.pago === "pendiente" ? d.vencio : d.nuevoCorte, guardado: true }
+  }
+  if (actual) return { estado: actual.estado, ultimoPago: actual.ultimoPago, corte: actual.corte, guardado: false }
+  return { estado: "", ultimoPago: d.ultimoPago, corte: "", guardado: false }
+}
+
+function Cliente({ d }) {
   return (
-    <li className={`hs-item hs-${d.tipo}`}>
-      <span className="hs-icono" aria-hidden="true"><Icono size={18} /></span>
-
-      <div className="hs-cuerpo">
-        <div className="hs-linea1">
-          <span className="hs-tipo">{t.titulo}</span>
-          {d.cliente ? (
-            <span className="hs-cliente">
-              {d.cliente}
-              {d.clienteId && <span className="hs-id">#{d.clienteId}</span>}
-            </span>
-          ) : d.tipo === "otro" && <span className="hs-texto">{d.texto}</span>}
-        </div>
-
-        {d.tipo !== "otro" && (
-          <div className="hs-linea2">
-            {d.de && d.a && (
-              <span className="hs-cambio" title={`Estatus: ${d.de} → ${d.a}`}>
-                <PildoraEstatus valor={d.de} />
-                <ArrowRight size={14} className="hs-flecha" />
-                <PildoraEstatus valor={d.a} />
-              </span>
-            )}
-            {d.notaEstatus && <span className="hs-dato hs-dato-nota">{d.notaEstatus}</span>}
-            {d.corte && <span className="hs-dato"><CalendarClock size={13} /> Corte {d.corte}</span>}
-            {d.nuevoCorte && <span className="hs-dato"><CalendarClock size={13} /> Nuevo corte {d.nuevoCorte}</span>}
-            {d.ultimoPago && <span className="hs-dato"><Receipt size={13} /> Último pago {d.ultimoPago}</span>}
-            {d.sinPagos && <span className="hs-dato">Sin pagos registrados</span>}
-          </div>
-        )}
-      </div>
-
-      <div className="hs-meta">
-        <span className={`hs-quien${esSistema ? " hs-quien-sistema" : ""}`} title={esSistema ? "Movimiento automático del sistema" : [r.nombre, r.rol].filter(Boolean).join(" · ")}>
-          <span className="hs-avatar">{esSistema ? <Bot size={14} /> : iniciales(r.username || r.nombre)}</span>
-          <span className="hs-quien-texto">
-            <strong>{esSistema ? "Sistema" : r.username || `#${r.usuario_id}`}</strong>
-            <small>{esSistema ? "Automático" : r.rol || ""}</small>
-          </span>
-        </span>
-        <span className="hs-hora">{hora(r.fecha)}</span>
-      </div>
-    </li>
+    <div className="hx-cliente">
+      <strong>{nombrePropio(d.cliente) || "Sin nombre"}</strong>
+      {d.clienteId && <small>#{d.clienteId}</small>}
+    </div>
   )
+}
+
+function Cambio({ de, a }) {
+  if (!de || !a) return <span className="hx-vacio">—</span>
+  return <span className={`hx-cambio hx-cambio-${a}`}>{ESTATUS_TEXTO[de] || de} → {ESTATUS_TEXTO[a] || a}</span>
+}
+
+const quien = (r) => (r.usuario_id ? r.username || `#${r.usuario_id}` : "Sistema")
+
+function FilaEstatus({ r }) {
+  const d = interpretar(r.accion)
+  const p = pagoDeCambio(d, r.pago_actual)
+  const aviso = p.guardado ? "Situación de pago al momento del cambio" : "Situación de pago actual (registro anterior a que se guardara el pago)"
+  return (
+    <tr>
+      <td className="hx-hora" data-label="Hora">{hora(r.fecha)}</td>
+      <td data-label="Cliente"><Cliente d={d} /></td>
+      <td data-label="Cambio"><Cambio de={d.de} a={d.a} /></td>
+      <td className="hx-fecha" data-label="Último pago">{fechaLarga(p.ultimoPago) || <span className="hx-vacio">Sin pagos</span>}</td>
+      <td data-label="¿Actualizó pago?" title={aviso}><div className="hx-pago">
+        {p.estado === "realizado" && <><span className="hx-si">Sí</span>{p.corte && <small className="hx-sub">Próximo corte {fechaLarga(p.corte)}</small>}</>}
+        {p.estado === "pendiente" && <><span className="hx-no">No</span>{p.corte && <small className="hx-sub">Venció {fechaLarga(p.corte)}</small>}</>}
+        {p.estado === "sin_pagos" && <span className="hx-sin">Sin pagos</span>}
+        {!p.estado && <span className="hx-vacio">—</span>}
+      </div></td>
+      <td className="hx-quien" data-label="Hecho por">{quien(r)}</td>
+    </tr>
+  )
+}
+
+function FilaBloqueo({ r }) {
+  const d = interpretar(r.accion)
+  return (
+    <tr>
+      <td className="hx-hora" data-label="Hora">{hora(r.fecha)}</td>
+      <td data-label="Cliente"><Cliente d={d} /></td>
+      <td data-label="Cambio"><Cambio de={d.de} a={d.a} /></td>
+      <td className="hx-fecha" data-label="Último pago">{fechaLarga(d.ultimoPago) || <span className="hx-vacio">Sin pagos</span>}</td>
+      <td className="hx-fecha" data-label="Venció">{fechaLarga(d.corte) || "—"}</td>
+    </tr>
+  )
+}
+
+function FilaRecuperado({ r }) {
+  const d = interpretar(r.accion)
+  return (
+    <tr>
+      <td className="hx-hora" data-label="Hora">{hora(r.fecha)}</td>
+      <td data-label="Cliente"><Cliente d={d} /></td>
+      <td data-label="Cambio">{d.de ? <Cambio de={d.de} a={d.a} /> : <span className="hx-vacio">{d.notaEstatus || "—"}</span>}</td>
+      <td className="hx-fecha" data-label="Último pago">{fechaLarga(d.ultimoPago) || "—"}</td>
+      <td className="hx-fecha" data-label="Nuevo corte">{fechaLarga(d.nuevoCorte) || "—"}</td>
+      <td className="hx-quien" data-label="Registró el pago">{quien(r)}</td>
+    </tr>
+  )
+}
+
+const SECCIONES = {
+  bloqueo: { titulo: "bloqueos por pago", nota: "Agrupados para que no oculten los cambios hechos a mano.", columnas: ["Hora", "Cliente", "Cambio", "Último pago", "Venció"], Fila: FilaBloqueo },
+  recuperado: { titulo: "accesos recuperados", nota: "Clientes que volvieron a tener acceso al registrar su pago.", columnas: ["Hora", "Cliente", "Cambio", "Último pago", "Nuevo corte", "Registró el pago"], Fila: FilaRecuperado },
 }
 
 export default function HistorialAdmin() {
   const autorizado = puedeVerHistorial()
-  const [borrador, setBorrador] = useState(FILTROS_VACIOS)
-  const [filtros, setFiltros] = useState(FILTROS_VACIOS)
-  const [pagina, setPagina] = useState(1)
-  const [porPagina, setPorPagina] = useState(50)
-  const [datos, setDatos] = useState(null)
+  // "hoy" sigue al día actual (también al pasar la medianoche); si no, "YYYY-MM-DD".
+  const [dia, setDia] = useState("hoy")
+  const [busqueda, setBusqueda] = useState("")
+  const [q, setQ] = useState("")
+  // Por tipo: { registros, total, pagina } ya cargados del día.
+  const [listas, setListas] = useState({})
+  const [conteos, setConteos] = useState(null)
+  const [abiertas, setAbiertas] = useState({ bloqueo: false, recuperado: false })
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState(null)
+  const abiertasRef = useRef(abiertas)
+  abiertasRef.current = abiertas
 
-  const cargar = useCallback(async () => {
-    setCargando(true)
+  const hoy = hoyCancun()
+  const diaReal = dia === "hoy" ? hoy : dia
+
+  // Consulta una página de un tipo de movimiento del día elegido.
+  const pedir = useCallback(async (tipo, pagina = 1) => {
+    const fecha = dia === "hoy" ? hoyCancun() : dia
+    const qs = new URLSearchParams({ tipo, desde: fecha, hasta: fecha, pagina: String(pagina), por_pagina: String(POR_PAGINA) })
+    if (q) qs.set("q", q)
+    const res = await fetch(`${API}?${qs}`)
+    if (res.status === 403) throw new Error("Tu cuenta no tiene permiso para consultar el historial.")
+    if (!res.ok) throw new Error(`No se pudo cargar el historial (error ${res.status}).`)
+    return res.json()
+  }, [dia, q])
+
+  const cargar = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setCargando(true)
     setError(null)
     try {
-      const qs = new URLSearchParams({ pagina: String(pagina), por_pagina: String(porPagina) })
-      Object.entries(filtros).forEach(([k, v]) => { if (v) qs.set(k, v) })
-      const res = await fetch(`${API}?${qs}`)
-      if (res.status === 403) throw new Error("Tu cuenta no tiene permiso para consultar el historial.")
-      if (!res.ok) throw new Error(`No se pudo cargar el historial (error ${res.status}).`)
-      setDatos(await res.json())
+      const tipos = ["estatus", ...Object.keys(SECCIONES).filter((k) => abiertasRef.current[k])]
+      const resultados = await Promise.all(tipos.map((t) => pedir(t)))
+      setConteos(resultados[0].conteos || {})
+      setListas(Object.fromEntries(tipos.map((t, i) => [t, { registros: resultados[i].registros, total: resultados[i].total, pagina: 1 }])))
     } catch (e) {
-      setDatos(null)
+      if (!silencioso) { setListas({}); setConteos(null) }
       setError(e.message || "No se pudo conectar con el servidor.")
     } finally {
-      setCargando(false)
+      if (!silencioso) setCargando(false)
     }
-  }, [filtros, pagina, porPagina])
+  }, [pedir])
 
   useEffect(() => { if (autorizado) cargar() }, [autorizado, cargar])
+
+  // Actualización automática mientras la pestaña está visible.
+  useEffect(() => {
+    if (!autorizado) return undefined
+    const tick = () => { if (document.visibilityState === "visible") cargar({ silencioso: true }) }
+    const intervalo = setInterval(tick, REFRESCO_MS)
+    document.addEventListener("visibilitychange", tick)
+    return () => { clearInterval(intervalo); document.removeEventListener("visibilitychange", tick) }
+  }, [autorizado, cargar])
 
   if (!autorizado) {
     return (
@@ -175,125 +239,154 @@ export default function HistorialAdmin() {
     )
   }
 
-  const aplicar = (e) => { e.preventDefault(); setFiltros(borrador); setPagina(1) }
-  const limpiar = () => { setBorrador(FILTROS_VACIOS); setFiltros(FILTROS_VACIOS); setPagina(1) }
-  // Los contadores filtran al instante por tipo de movimiento.
-  const elegirTipo = (tipo) => {
-    const nuevo = { ...filtros, tipo: filtros.tipo === tipo ? "" : tipo }
-    setFiltros(nuevo)
-    setBorrador({ ...borrador, tipo: nuevo.tipo })
-    setPagina(1)
+  const elegirDia = (valor) => {
+    if (!valor || valor > hoy) return
+    setDia(valor === hoy ? "hoy" : valor)
+    setAbiertas({ bloqueo: false, recuperado: false })
   }
-  const hayFiltros = Object.values(filtros).some(Boolean)
-  const total = datos?.total || 0
-  const paginas = Math.max(1, Math.ceil(total / porPagina))
-  const campo = (k) => ({ value: borrador[k], onChange: (e) => setBorrador({ ...borrador, [k]: e.target.value }) })
-  const conteos = datos?.conteos || {}
-  const totalTipos = Object.values(conteos).reduce((s, n) => s + n, 0)
+  const buscar = (e) => { e.preventDefault(); setQ(busqueda.trim()) }
 
-  // Agrupar por día (los registros ya vienen del más reciente al más antiguo).
-  const grupos = []
-  ;(datos?.registros || []).forEach((r) => {
-    const dia = diaIso(r.fecha)
-    if (!grupos.length || grupos[grupos.length - 1].dia !== dia) grupos.push({ dia, registros: [] })
-    grupos[grupos.length - 1].registros.push(r)
+  const alternar = async (tipo) => {
+    const abrir = !abiertas[tipo]
+    setAbiertas({ ...abiertas, [tipo]: abrir })
+    if (!abrir || listas[tipo]) return
+    try {
+      const r = await pedir(tipo)
+      setListas((prev) => ({ ...prev, [tipo]: { registros: r.registros, total: r.total, pagina: 1 } }))
+    } catch (e) { setError(e.message) }
+  }
+  const cargarMas = async (tipo) => {
+    const actual = listas[tipo]
+    try {
+      const r = await pedir(tipo, actual.pagina + 1)
+      setListas((prev) => ({ ...prev, [tipo]: { registros: [...actual.registros, ...r.registros], total: r.total, pagina: actual.pagina + 1 } }))
+    } catch (e) { setError(e.message) }
+  }
+
+  const c = conteos || {}
+  const totalDia = (c.estatus || 0) + (c.bloqueo || 0) + (c.recuperado || 0)
+  const estatus = listas.estatus?.registros || []
+
+  // Revisar: clientes cuyo último cambio del día fue reactivarlos sin haber pagado.
+  const revisar = []
+  const vistos = new Set()
+  estatus.forEach((r) => {
+    const d = interpretar(r.accion)
+    if (!d.clienteId || vistos.has(d.clienteId)) return
+    vistos.add(d.clienteId)
+    const p = pagoDeCambio(d, r.pago_actual)
+    if (d.a === "activo" && p.estado === "pendiente") revisar.push({ id: r.id, nombre: nombrePropio(d.cliente), vencio: p.corte })
   })
 
   return (
-    <div className="fin-wrap">
-      <div className="fin-header">
+    <div className="fin-wrap hx">
+      <div className="hx-header">
         <div>
           <h2 className="fin-title">Historial de cambios</h2>
-          <p className="fin-subtitle">Quién hizo cada cambio y cuándo · {total} {total === 1 ? "registro" : "registros"}</p>
+          <p className="fin-subtitle">{tituloDia(diaReal)}</p>
         </div>
-        <button type="button" className="fin-btn fin-btn-ghost" onClick={cargar} disabled={cargando}>
-          <RefreshCw size={15} className={cargando ? "fin-spin" : ""} /> Actualizar
-        </button>
+        <div className="hx-dia">
+          <button type="button" className="hx-flecha" onClick={() => elegirDia(moverDia(diaReal, -1))} aria-label="Día anterior">
+            <ChevronLeft size={18} />
+          </button>
+          <input type="date" className="hx-fecha-input" max={hoy} value={diaReal} onChange={(e) => elegirDia(e.target.value)} aria-label="Día a revisar" />
+          <button type="button" className="hx-flecha" onClick={() => elegirDia(moverDia(diaReal, 1))} disabled={diaReal >= hoy} aria-label="Día siguiente">
+            <ChevronRight size={18} />
+          </button>
+          <button type="button" className="fin-btn fin-btn-primary hx-actualizar" onClick={() => cargar()} disabled={cargando}>
+            {cargando && <RefreshCw size={15} className="fin-spin" />} Actualizar
+          </button>
+        </div>
       </div>
 
-      {/* Contadores por tipo: clic para filtrar */}
-      <div className="hs-resumen" role="group" aria-label="Filtrar por tipo de movimiento">
-        <button type="button" className={`hs-contador hs-contador-todos${!filtros.tipo ? " hs-contador-activo" : ""}`} onClick={() => elegirTipo("")}>
-          <span className="hs-contador-icono"><History size={18} /></span>
-          <span><strong>{totalTipos}</strong><small>Todos los movimientos</small></span>
-        </button>
-        {["estatus", "bloqueo", "recuperado"].map((k) => {
-          const Icono = TIPOS[k].icono
-          return (
-            <button
-              key={k} type="button"
-              className={`hs-contador hs-contador-${k}${filtros.tipo === k ? " hs-contador-activo" : ""}`}
-              onClick={() => elegirTipo(k)}
-              aria-pressed={filtros.tipo === k}
-            >
-              <span className="hs-contador-icono"><Icono size={18} /></span>
-              <span><strong>{conteos[k] ?? 0}</strong><small>{TIPOS[k].filtro}</small></span>
-            </button>
-          )
-        })}
-      </div>
-
-      <div className="home-insight-card dc-card fin-card">
-        <form className="fp-filtros" onSubmit={aplicar}>
-          <label className="fp-buscar">
-            <Search size={15} />
-            <input type="search" placeholder="Buscar cliente, #id o usuario…" {...campo("q")} />
-          </label>
-          <label>Desde<input type="date" {...campo("desde")} /></label>
-          <label>Hasta<input type="date" {...campo("hasta")} /></label>
-          <label>Hecho por
-            <select {...campo("usuario_id")}>
-              <option value="">Todos</option>
-              <option value="sistema">Sistema (automático)</option>
-              {(datos?.autores || []).map((a) => (
-                <option key={a.usuario_id} value={a.usuario_id}>{a.username}{a.nombre ? ` · ${a.nombre}` : ""}</option>
-              ))}
-            </select>
-          </label>
-          <label>Filas
-            <select value={porPagina} onChange={(e) => { setPorPagina(Number(e.target.value)); setPagina(1) }}>
-              {[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
-          <button type="submit" className="fin-btn fin-btn-primary" disabled={cargando}>Aplicar</button>
-          {hayFiltros && <button type="button" className="fin-btn fin-btn-ghost" onClick={limpiar}>Limpiar</button>}
-        </form>
-
-        {error ? (
-          <p className="fin-vacio">{error}</p>
-        ) : !datos ? (
-          <p className="fin-vacio">Cargando historial…</p>
-        ) : !datos.registros.length ? (
-          <p className="fin-vacio">
-            {hayFiltros ? "Ningún movimiento coincide con los filtros." : "Todavía no hay registros. Aquí aparecerán los cambios de estatus hechos por el personal, los bloqueos automáticos por falta de pago y los accesos recuperados al registrar el pago."}
-          </p>
-        ) : (
-          <>
-            <div className="hs-lista">
-              {grupos.map((g) => (
-                <section key={g.dia} className="hs-dia">
-                  <h4 className="hs-dia-titulo">
-                    {tituloDia(g.dia)}
-                    <span>{g.registros.length} {g.registros.length === 1 ? "movimiento" : "movimientos"}</span>
-                  </h4>
-                  <ul>
-                    {g.registros.map((r) => <Movimiento key={r.id} r={r} />)}
-                  </ul>
-                </section>
-              ))}
-            </div>
-            <div className="fp-paginacion">
-              <span>Mostrando {(pagina - 1) * porPagina + 1}–{Math.min(pagina * porPagina, total)} de {total}</span>
-              <div>
-                <button type="button" className="fin-btn fin-btn-ghost" disabled={pagina <= 1 || cargando} onClick={() => setPagina(pagina - 1)}>‹ Anterior</button>
-                <span className="fp-pagina">Página {pagina} de {paginas}</span>
-                <button type="button" className="fin-btn fin-btn-ghost" disabled={pagina >= paginas || cargando} onClick={() => setPagina(pagina + 1)}>Siguiente ›</button>
-              </div>
-            </div>
-          </>
+      {/* Resumen del día */}
+      <div className="hx-card hx-resumen">
+        <div className="hx-cifras">
+          <span className="hx-cifra hx-cifra-total"><b>{totalDia}</b> movimientos</span>
+          <span className="hx-cifra hx-c-bloqueo"><b>{c.bloqueo || 0}</b> bloqueos por pago</span>
+          <span className="hx-cifra hx-c-estatus"><b>{c.estatus || 0}</b> cambios de estatus</span>
+          <span className="hx-cifra hx-c-recuperado"><b>{c.recuperado || 0}</b> accesos recuperados</span>
+        </div>
+        {totalDia > 0 && (
+          <div className="hx-barra" role="img" aria-label={`${c.bloqueo || 0} bloqueos, ${c.estatus || 0} cambios de estatus, ${c.recuperado || 0} accesos recuperados`}>
+            {["bloqueo", "estatus", "recuperado"].map((k) => c[k] > 0 && (
+              <span key={k} className={`hx-barra-${k}`} style={{ flexGrow: c[k] }} title={`${c[k]} ${k === "bloqueo" ? "bloqueos por pago" : k === "estatus" ? "cambios de estatus" : "accesos recuperados"}`} />
+            ))}
+          </div>
         )}
-        <p className="home-insight-caption">Horas en hora de Cancún. Solo lo consultan las cuentas autorizadas.</p>
       </div>
+
+      {error && <p className="hx-error">{error}</p>}
+
+      <div className="hx-cuerpo">
+        <div className="hx-principal">
+          <form className="hx-buscar" onSubmit={buscar}>
+            <Search size={16} />
+            <input type="search" placeholder="Buscar cliente, #id o usuario…" value={busqueda}
+              onChange={(e) => { setBusqueda(e.target.value); if (!e.target.value) setQ("") }} />
+          </form>
+
+          {/* Cambios de estatus hechos por el personal */}
+          <section className="hx-card hx-tabla-card">
+            <h3 className="hx-titulo hx-c-estatus">Cambios de estatus ({c.estatus || 0})</h3>
+            {!conteos ? (
+              <p className="hx-nada">{cargando ? "Cargando…" : "Sin datos."}</p>
+            ) : !estatus.length ? (
+              <p className="hx-nada">{q ? "Ningún cambio de estatus coincide con la búsqueda." : `Sin cambios de estatus ${diaReal === hoy ? "hoy por ahora" : "este día"}.`}</p>
+            ) : (
+              <table className="hx-tabla">
+                <thead><tr><th>Hora</th><th>Cliente</th><th>Cambio</th><th>Último pago</th><th>¿Actualizó pago?</th><th>Hecho por</th></tr></thead>
+                <tbody>{estatus.map((r) => <FilaEstatus key={r.id} r={r} />)}</tbody>
+              </table>
+            )}
+            {listas.estatus && listas.estatus.registros.length < listas.estatus.total && (
+              <button type="button" className="hx-mas" onClick={() => cargarMas("estatus")}>Ver más</button>
+            )}
+          </section>
+
+          {/* Movimientos automáticos, agrupados */}
+          {Object.entries(SECCIONES).map(([k, s]) => (c[k] || 0) > 0 && (
+            <section key={k} className={`hx-card hx-grupo hx-grupo-${k}`}>
+              <div className="hx-grupo-cabeza">
+                <div>
+                  <h3 className="hx-titulo">{c[k]} {s.titulo}</h3>
+                  <p>{s.nota}</p>
+                </div>
+                <button type="button" className="hx-ver" onClick={() => alternar(k)} aria-expanded={abiertas[k]}>
+                  {abiertas[k] ? "Ocultar" : `Ver los ${c[k]}`}
+                </button>
+              </div>
+              {abiertas[k] && (
+                !listas[k] ? <p className="hx-nada">Cargando…</p> : (
+                  <>
+                    <table className="hx-tabla">
+                      <thead><tr>{s.columnas.map((col) => <th key={col}>{col}</th>)}</tr></thead>
+                      <tbody>{listas[k].registros.map((r) => <s.Fila key={r.id} r={r} />)}</tbody>
+                    </table>
+                    {listas[k].registros.length < listas[k].total && (
+                      <button type="button" className="hx-mas" onClick={() => cargarMas(k)}>Ver más</button>
+                    )}
+                  </>
+                )
+              )}
+            </section>
+          ))}
+        </div>
+
+        {/* Para revisar */}
+        <aside className="hx-card hx-revisar">
+          <h3>Revisar</h3>
+          <p>Reactivados con pago vencido</p>
+          {revisar.length ? revisar.map((x) => (
+            <div key={x.id} className="hx-revisar-item">
+              <strong>{x.nombre}</strong>
+              {x.vencio && <span>Venció {fechaLarga(x.vencio)}</span>}
+            </div>
+          )) : <div className="hx-revisar-item hx-revisar-ok">Nadie por revisar este día.</div>}
+        </aside>
+      </div>
+
+      <p className="home-insight-caption">Horas en hora de Cancún · se actualiza sola cada minuto. Solo la consultan las cuentas autorizadas.</p>
     </div>
   )
 }

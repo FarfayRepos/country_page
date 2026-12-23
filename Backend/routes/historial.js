@@ -3,6 +3,7 @@
 import express from 'express';
 import db from '../server/db.js';
 import { verificarToken, requiereHistorial } from '../server/auth.js';
+import { situacionPagoActual } from '../server/bloqueoPagos.js';
 
 const router = express.Router();
 
@@ -25,12 +26,17 @@ router.get('/', async (req, res) => {
 
   const where = [];
   const params = [];
-  // `fecha` se guarda con NOW() de MySQL, que ya está en hora de Cancún (time_zone -05:00).
-  if (fechaValida(desde)) { where.push('h.fecha >= ?'); params.push(`${desde} 00:00:00`); }
-  if (fechaValida(hasta)) { where.push('h.fecha < DATE_ADD(?, INTERVAL 1 DAY)'); params.push(`${hasta} 00:00:00`); }
   if (/^\d+$/.test(usuario_id || '')) { where.push('h.usuario_id = ?'); params.push(Number(usuario_id)); }
   if (usuario_id === 'sistema') where.push('h.usuario_id IS NULL');
   if (q && String(q).trim()) { where.push('h.accion LIKE ?'); params.push(`%${String(q).trim().slice(0, 100)}%`); }
+  // Filtros sin fecha (con el tipo): para la lista de días con movimientos.
+  const condTipo = TIPOS[tipo] ? ["h.accion LIKE CONCAT(?, '%')"] : [];
+  const sinFecha = [...where, ...condTipo];
+  const filtroSinFecha = sinFecha.length ? `WHERE ${sinFecha.join(' AND ')}` : '';
+  const paramsSinFecha = [...params, ...(TIPOS[tipo] ? [TIPOS[tipo]] : [])];
+  // `fecha` se guarda con NOW() de MySQL, que ya está en hora de Cancún (time_zone -05:00).
+  if (fechaValida(desde)) { where.push('h.fecha >= ?'); params.push(`${desde} 00:00:00`); }
+  if (fechaValida(hasta)) { where.push('h.fecha < DATE_ADD(?, INTERVAL 1 DAY)'); params.push(`${hasta} 00:00:00`); }
   // Filtros sin el tipo: para los contadores por tipo de movimiento.
   const filtroBase = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const paramsBase = [...params];
@@ -68,9 +74,28 @@ router.get('/', async (req, res) => {
     );
     const conteos = Object.fromEntries(Object.keys(TIPOS).map((k) => [k, Number(porTipo[0]?.[k]) || 0]));
 
+    // Últimos días con movimientos (para elegir rápido qué día revisar).
+    const [dias] = await db.query(
+      `SELECT DATE_FORMAT(h.fecha, '%Y-%m-%d') AS dia, COUNT(*) AS total
+       FROM historial h ${filtroSinFecha}
+       GROUP BY dia ORDER BY dia DESC LIMIT 14`,
+      paramsSinFecha
+    );
+
+    // Cambios de estatus viejos (sin la situación de pago guardada): se agrega la
+    // situación de pago ACTUAL del cliente para poder ver si ya pagó.
+    const clienteSinPago = (accion = '') => {
+      const m = /^Cambio de estatus · cliente #(\d+) \(/.exec(accion);
+      return m && !/ · (pago realizado|pago pendiente|sin pagos registrados)( · |$)/.test(accion) ? Number(m[1]) : null;
+    };
+    const sinPago = new Set(registros.map((r) => clienteSinPago(r.accion)).filter(Boolean));
+    const pagoActual = {};
+    for (const clienteId of sinPago) pagoActual[clienteId] = await situacionPagoActual(clienteId);
+
     res.json({
       total: Number(total),
       conteos,
+      dias: dias.map((d) => ({ dia: d.dia, total: Number(d.total) || 0 })),
       pagina,
       porPagina,
       registros: registros.map((r) => ({
@@ -81,6 +106,7 @@ router.get('/', async (req, res) => {
         nombre: `${r.nombre || ''} ${r.apellido || ''}`.trim(),
         rol: r.rol || '',
         accion: r.accion || '',
+        pago_actual: pagoActual[clienteSinPago(r.accion)] || null,
       })),
       autores: autores.map((a) => ({
         usuario_id: a.usuario_id,
