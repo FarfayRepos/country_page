@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw, FileSpreadsheet, FileText } from "lucide-react"
+import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw, FileSpreadsheet, FileText, Download, X } from "lucide-react"
 import { toast } from "react-toastify"
 import "../../CSS/Contabilidad.css"
 import "../../CSS/DashboardCaballos.css"
@@ -13,6 +13,8 @@ import { generarReportePdf } from "../../utils/reportePdf"
 
 const API = "https://elrefugiocountryclub.com/api/api/historial"
 const POR_PAGINA = 100
+// Rango máximo que se puede descargar de una vez.
+const MAX_DIAS_RANGO = 366
 // Cada cuánto se vuelve a consultar (para ver los cambios del día al momento).
 const REFRESCO_MS = 60 * 1000
 const ESTATUS_TEXTO = { activo: "Activo", inactivo: "Inactivo", bloqueado: "Bloqueado" }
@@ -84,6 +86,25 @@ function tituloDia(iso) {
   if (iso === hoy) return `Hoy, ${largo}`
   if (iso === moverDia(hoy, -1)) return `Ayer, ${largo}`
   return largo.charAt(0).toUpperCase() + largo.slice(1)
+}
+
+// "2026-12-01" → "1 de diciembre de 2026"
+function diaLargo(iso) {
+  const [a, m, d] = iso.split("-").map(Number)
+  return `${d} de ${MESES[m - 1]} de ${a}`
+}
+const diasEntre = (desde, hasta) => Math.round((Date.parse(`${hasta}T12:00:00Z`) - Date.parse(`${desde}T12:00:00Z`)) / 86400000) + 1
+const textoRango = ({ desde, hasta }) => (desde === hasta ? tituloDia(desde) : `${diaLargo(desde)} al ${diaLargo(hasta)}`)
+// Atajos de periodo para la descarga.
+function atajosRango(dia, hoy) {
+  const mes = hoy.slice(0, 8)
+  const finMesAnterior = moverDia(`${mes}01`, -1)
+  return [
+    { id: "dia", texto: "Día seleccionado", desde: dia, hasta: dia },
+    { id: "7", texto: "Últimos 7 días", desde: moverDia(hoy, -6), hasta: hoy },
+    { id: "mes", texto: "Este mes", desde: `${mes}01`, hasta: hoy },
+    { id: "mesAnt", texto: "Mes anterior", desde: `${finMesAnterior.slice(0, 8)}01`, hasta: finMesAnterior },
+  ]
 }
 
 // "05/11/2026" → "5/noviembre/2026"
@@ -235,16 +256,22 @@ export default function HistorialAdmin() {
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState(null)
   const [exportando, setExportando] = useState("")
+  // Panel de descarga: rango de fechas a exportar.
+  const [panel, setPanel] = useState(false)
+  const [rango, setRango] = useState({ desde: "", hasta: "" })
+  const panelRef = useRef(null)
   const abiertasRef = useRef(abiertas)
   abiertasRef.current = abiertas
 
   const hoy = hoyCancun()
   const diaReal = dia === "hoy" ? hoy : dia
 
-  // Consulta una página de un tipo de movimiento del día elegido.
-  const pedir = useCallback(async (tipo, pagina = 1) => {
+  // Consulta una página de un tipo de movimiento del día elegido (o de un rango, al descargar).
+  const pedir = useCallback(async (tipo, pagina = 1, rango = null) => {
     const fecha = dia === "hoy" ? hoyCancun() : dia
-    const qs = new URLSearchParams({ tipo, desde: fecha, hasta: fecha, pagina: String(pagina), por_pagina: String(POR_PAGINA) })
+    const desde = rango?.desde || fecha
+    const hasta = rango?.hasta || fecha
+    const qs = new URLSearchParams({ tipo, desde, hasta, pagina: String(pagina), por_pagina: String(POR_PAGINA) })
     if (q) qs.set("q", q)
     const res = await fetch(`${API}?${qs}`)
     if (res.status === 403) throw new Error("Tu cuenta no tiene permiso para consultar el historial.")
@@ -278,6 +305,16 @@ export default function HistorialAdmin() {
     document.addEventListener("visibilitychange", tick)
     return () => { clearInterval(intervalo); document.removeEventListener("visibilitychange", tick) }
   }, [autorizado, cargar])
+
+  // Cierra el panel de descarga al hacer clic fuera o con Escape.
+  useEffect(() => {
+    if (!panel) return undefined
+    const fuera = (e) => { if (panelRef.current && !panelRef.current.contains(e.target)) setPanel(false) }
+    const escape = (e) => { if (e.key === "Escape") setPanel(false) }
+    document.addEventListener("mousedown", fuera)
+    document.addEventListener("keydown", escape)
+    return () => { document.removeEventListener("mousedown", fuera); document.removeEventListener("keydown", escape) }
+  }, [panel])
 
   if (!autorizado) {
     return (
@@ -321,22 +358,39 @@ export default function HistorialAdmin() {
 
   // Descarga TODOS los movimientos del día elegido (con la búsqueda aplicada),
   // pidiéndolos al servidor, que valida que la cuenta tenga acceso al historial.
+  const errorRango = !rango.desde || !rango.hasta
+    ? "Elige las dos fechas."
+    : rango.desde > rango.hasta
+      ? "La fecha inicial no puede ser posterior a la final."
+      : rango.hasta > hoy
+        ? "No se pueden elegir fechas futuras."
+        : diasEntre(rango.desde, rango.hasta) > MAX_DIAS_RANGO
+          ? `El rango máximo es de ${MAX_DIAS_RANGO} días.`
+          : ""
+  const abrirPanel = () => {
+    if (!panel) setRango({ desde: diaReal, hasta: diaReal })
+    setPanel(!panel)
+  }
+
   const exportar = async (formato) => {
+    if (errorRango) { toast.error(errorRango); return }
+    const r0 = { ...rango }
+    const varios = r0.desde !== r0.hasta
     setExportando(formato)
     try {
       const porTipo = {}
       for (const tipo of ["estatus", "bloqueo", "recuperado"]) {
         const lista = []
         for (let pagina = 1; ; pagina++) {
-          const r = await pedir(tipo, pagina)
+          const r = await pedir(tipo, pagina, r0)
           lista.push(...r.registros)
           if (!r.registros.length || lista.length >= r.total) break
         }
         porTipo[tipo] = lista
       }
       const todos = [...porTipo.estatus, ...porTipo.bloqueo, ...porTipo.recuperado]
-      if (!todos.length) { toast.info("No hay movimientos para descargar en este día."); return }
-      const base = `historial_${diaReal}${q ? "_busqueda" : ""}`
+      if (!todos.length) { toast.info(`No hay movimientos para descargar ${varios ? "en ese rango" : "en ese día"}.`); return }
+      const base = `historial_${r0.desde}${varios ? `_al_${r0.hasta}` : ""}${q ? "_busqueda" : ""}`
 
       if (formato === "csv") {
         const filas = todos
@@ -354,6 +408,9 @@ export default function HistorialAdmin() {
         const sinPago = reactivadosSinPago(porTipo.estatus)
         // La fuente del PDF (Helvetica) no tiene "→".
         const cambio = (f) => (f.de ? `${f.de} -> ${f.a}` : f.a || "-")
+        // En un rango la columna lleva también la fecha.
+        const cuando = (f) => (varios ? `${f.fecha.slice(8, 10)}/${f.fecha.slice(5, 7)}/${f.fecha.slice(0, 4)} ${f.hora}` : f.hora)
+        const colCuando = varios ? { titulo: "Fecha y hora", ancho: 30 } : { titulo: "Hora", ancho: 16 }
         const pagoTxt = (f) => [f.actualizoPago || "-", f.vencio && `venció ${f.vencio}`, f.proximoCorte && `próximo corte ${f.proximoCorte}`,
           f.datoPago === "Situación actual" && "(situación actual)"].filter(Boolean).join(" · ")
         const secciones = [
@@ -361,20 +418,20 @@ export default function HistorialAdmin() {
             columnas: [{ titulo: "Cliente" }, { titulo: "ID", ancho: 18, align: "center" }, { titulo: "Venció", ancho: 40 }],
             filas: sinPago.map((x) => [x.nombre, `#${x.clienteId}`, x.vencio || "-"]) },
           est.length && { titulo: `Cambios de estatus  ·  ${est.length}`,
-            columnas: [{ titulo: "Hora", ancho: 16 }, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 42 }, { titulo: "Último pago", ancho: 26 },
+            columnas: [colCuando, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 42 }, { titulo: "Último pago", ancho: 26 },
               { titulo: "¿Actualizó pago?", ancho: 62 }, { titulo: "Hecho por", ancho: 34 }],
-            filas: est.map((f) => [f.hora, `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "Sin pagos", pagoTxt(f), f.quien]) },
+            filas: est.map((f) => [cuando(f), `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "Sin pagos", pagoTxt(f), f.quien]) },
           blo.length && { titulo: `Bloqueos por falta de pago  ·  ${blo.length}`,
-            columnas: [{ titulo: "Hora", ancho: 16 }, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 42 }, { titulo: "Último pago", ancho: 30 }, { titulo: "Venció", ancho: 30 }],
-            filas: blo.map((f) => [f.hora, `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "Sin pagos", f.vencio || "-"]) },
+            columnas: [colCuando, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 42 }, { titulo: "Último pago", ancho: 30 }, { titulo: "Venció", ancho: 30 }],
+            filas: blo.map((f) => [cuando(f), `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "Sin pagos", f.vencio || "-"]) },
           rec.length && { titulo: `Accesos recuperados por pago  ·  ${rec.length}`,
-            columnas: [{ titulo: "Hora", ancho: 16 }, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 60 }, { titulo: "Último pago", ancho: 28 },
+            columnas: [colCuando, { titulo: "Cliente" }, { titulo: "Cambio", ancho: 60 }, { titulo: "Último pago", ancho: 28 },
               { titulo: "Nuevo corte", ancho: 28 }, { titulo: "Registró el pago", ancho: 34 }],
-            filas: rec.map((f) => [f.hora, `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "-", f.proximoCorte || "-", f.quien]) },
+            filas: rec.map((f) => [cuando(f), `${f.cliente} #${f.clienteId}`, cambio(f), f.ultimoPago || "-", f.proximoCorte || "-", f.quien]) },
         ].filter(Boolean)
         await generarReportePdf({
           titulo: "Historial de cambios",
-          periodo: tituloDia(diaReal),
+          periodo: textoRango(r0),
           filtros: q ? [`Búsqueda: "${q}"`] : [],
           conteo: `${todos.length} ${todos.length === 1 ? "movimiento" : "movimientos"}`,
           indicadores: [
@@ -389,6 +446,7 @@ export default function HistorialAdmin() {
           archivo: base,
         })
       }
+      setPanel(false)
       toast.success(`${formato.toUpperCase()} descargado (${todos.length} ${todos.length === 1 ? "movimiento" : "movimientos"}).`)
     } catch (e) {
       toast.error(e.message || "No se pudo generar el archivo.")
@@ -412,14 +470,43 @@ export default function HistorialAdmin() {
           <button type="button" className="hx-flecha" onClick={() => elegirDia(moverDia(diaReal, 1))} disabled={diaReal >= hoy} aria-label="Día siguiente">
             <ChevronRight size={18} />
           </button>
-          <button type="button" className="fin-btn fin-btn-csv hx-descargar" onClick={() => exportar("csv")}
-            disabled={Boolean(exportando) || !totalDia} title="Descargar en CSV (Excel) todos los movimientos de este día">
-            <FileSpreadsheet size={15} /> {exportando === "csv" ? "…" : "CSV"}
-          </button>
-          <button type="button" className="fin-btn fin-btn-pdf hx-descargar" onClick={() => exportar("pdf")}
-            disabled={Boolean(exportando) || !totalDia} title="Descargar en PDF todos los movimientos de este día">
-            <FileText size={15} /> {exportando === "pdf" ? "Generando…" : "PDF"}
-          </button>
+          <div className="hx-descarga" ref={panelRef}>
+            <button type="button" className="fin-btn fin-btn-ghost hx-descargar" onClick={abrirPanel} aria-expanded={panel} aria-haspopup="dialog">
+              <Download size={15} /> Descargar
+            </button>
+            {panel && (
+              <div className="hx-panel" role="dialog" aria-label="Descargar historial">
+                <div className="hx-panel-cabeza">
+                  <strong>Descargar historial</strong>
+                  <button type="button" className="hx-panel-cerrar" onClick={() => setPanel(false)} aria-label="Cerrar"><X size={16} /></button>
+                </div>
+                <div className="hx-atajos">
+                  {atajosRango(diaReal, hoy).map((x) => (
+                    <button key={x.id} type="button"
+                      className={`hx-atajo${rango.desde === x.desde && rango.hasta === x.hasta ? " hx-atajo-activo" : ""}`}
+                      onClick={() => setRango({ desde: x.desde, hasta: x.hasta })}>
+                      {x.texto}
+                    </button>
+                  ))}
+                </div>
+                <div className="hx-rango">
+                  <label>Desde<input type="date" max={hoy} value={rango.desde} onChange={(e) => setRango({ ...rango, desde: e.target.value })} /></label>
+                  <label>Hasta<input type="date" max={hoy} value={rango.hasta} onChange={(e) => setRango({ ...rango, hasta: e.target.value })} /></label>
+                </div>
+                <p className={`hx-rango-nota${errorRango ? " hx-rango-error" : ""}`}>
+                  {errorRango || `${textoRango(rango)} · ${diasEntre(rango.desde, rango.hasta)} ${diasEntre(rango.desde, rango.hasta) === 1 ? "día" : "días"}${q ? ` · solo lo que coincide con "${q}"` : ""}`}
+                </p>
+                <div className="hx-panel-botones">
+                  <button type="button" className="fin-btn fin-btn-csv" onClick={() => exportar("csv")} disabled={Boolean(exportando) || Boolean(errorRango)}>
+                    <FileSpreadsheet size={15} /> {exportando === "csv" ? "Descargando…" : "CSV"}
+                  </button>
+                  <button type="button" className="fin-btn fin-btn-pdf" onClick={() => exportar("pdf")} disabled={Boolean(exportando) || Boolean(errorRango)}>
+                    <FileText size={15} /> {exportando === "pdf" ? "Generando…" : "PDF"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <button type="button" className="fin-btn fin-btn-primary hx-actualizar" onClick={() => cargar()} disabled={cargando}>
             {cargando && <RefreshCw size={15} className="fin-spin" />} Actualizar
           </button>

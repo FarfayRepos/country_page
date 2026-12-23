@@ -1596,11 +1596,38 @@
 .hx-revisar-item span { color: var(--hx-rojo); font-weight: 600; }
 .hx-revisar-ok { color: #6b7d55; font-weight: 600; }
 
+/* Panel de descarga (CSV / PDF por rango de fechas) */
+.hx-descarga { position: relative; }
+.hx-descargar { background: #fff; }
+.hx-panel {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: 340px;
+  padding: 1rem; border: 1px solid var(--hx-borde); border-radius: 14px; background: #fff;
+  box-shadow: 0 12px 32px rgba(59, 42, 26, 0.16);
+}
+.hx-panel-cabeza { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.7rem; color: #3b2a1a; }
+.hx-panel-cerrar { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: #7a6a5c; cursor: pointer; }
+.hx-panel-cerrar:hover { background: #f4eee6; }
+.hx-atajos { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.75rem; }
+.hx-atajo {
+  padding: 0.3rem 0.65rem; border: 1px solid var(--hx-borde); border-radius: 999px; background: #fff;
+  font-size: 0.78rem; font-weight: 600; color: #6b4a2b; cursor: pointer;
+}
+.hx-atajo:hover { border-color: #6b4a2b; }
+.hx-atajo-activo { background: #6b4a2b; border-color: #6b4a2b; color: #fff; }
+.hx-rango { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.hx-rango label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.74rem; font-weight: 700; color: #6b4a2b; text-transform: uppercase; }
+.hx-rango input { height: 38px; padding: 0 0.5rem; border: 1px solid var(--hx-borde); border-radius: 9px; font: inherit; font-size: 0.88rem; text-transform: none; color: #3b2a1a; }
+.hx-rango-nota { margin: 0.6rem 0 0.8rem; font-size: 0.8rem; color: #6b5a4b; }
+.hx-rango-error { color: var(--hx-rojo); font-weight: 600; }
+.hx-panel-botones { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.hx-panel-botones .fin-btn { justify-content: center; height: 38px; display: inline-flex; align-items: center; gap: 0.4rem; }
+
 @media (max-width: 1000px) {
   .hx-cuerpo { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .hx-dia { width: 100%; justify-content: flex-start; }
+  .hx-panel { position: fixed; left: 12px; right: 12px; top: 80px; width: auto; }
   .hx-fecha-input { flex: 1; min-width: 0; }
   .hx-grupo-cabeza { flex-direction: column; align-items: stretch; }
   /* Tablas como tarjetas en celular */
