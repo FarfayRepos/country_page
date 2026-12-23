@@ -19,7 +19,7 @@ import bloqueosRoutes from "../routes/bloqueos.js";
 import metricasRoutes from "../routes/metricas.js";
 import finanzasRoutes from "../routes/finanzas.js";
 import historialRoutes from "../routes/historial.js";
-import { bloqueoPorPago, revisarInactivoPorPago, registrarBloqueosDelDia } from "./bloqueoPagos.js";
+import { revisarInactivoPorPago, revisarAccesosRecuperados } from "./bloqueoPagos.js";
 import { enviarRecordatorios2h } from "../jobs/recordatorios.js";
 
 console.log("✅ Rutas importadas correctamente");
@@ -69,7 +69,7 @@ app.post("/api/login", async (req, res) => {
     const user = rows[0];
     let estado = (user.estatus || "").toLowerCase();
 
-    // Cliente inactivo por el bloqueo automático de pago (no por el personal):
+    // Cliente inactivo por el bloqueo de pago (no por el personal):
     // si ya pagó se reactiva aquí mismo; si no, se le explica el motivo.
     if (estado === "inactivo") {
       const porPago = await revisarInactivoPorPago(user);
@@ -90,17 +90,8 @@ app.post("/api/login", async (req, res) => {
     // Para cualquier otro estado (inactivo, bloqueado, pendiente, etc.) NO se
     // devuelve sesión (sin objeto `user`), de modo que no puedan ingresar.
     if (estado === "activo") {
-      // Clientes: bloqueo automático desde el día de corte si no hay pago nuevo.
-      const bloqueo = await bloqueoPorPago(user);
-      if (bloqueo) {
-        return res.status(403).json({
-          mensaje: bloqueo.mensaje,
-          codigo: "PAGO_VENCIDO",
-          corte: bloqueo.corte,
-          estatus: "inactivo",
-        });
-      }
-
+      // Un cliente activo entra aunque tenga el pago vencido: el bloqueo por
+      // pago solo se aplica desde Historial ("Bloquear clientes con pago vencido").
       return res.json({
         mensaje: "✅ Login correcto",
         // Token de sesión: el frontend lo envía en Authorization: Bearer <token>
@@ -204,10 +195,10 @@ if (process.env.DESACTIVAR_TAREAS === "1") {
   enviarRecordatorios2h();
   setInterval(enviarRecordatorios2h, 10 * 60 * 1000);
 
-  // Bloqueos por falta de pago: registrar en historial al arrancar y cada 30 minutos
-  // (una vez por cliente y fecha de corte).
-  registrarBloqueosDelDia();
-  setInterval(registrarBloqueosDelDia, 30 * 60 * 1000);
+  // Bloqueo por pago: reactivar a quienes ya están al corriente, al arrancar y cada
+  // 30 minutos. (El bloqueo en sí ya no es automático: se aplica desde Historial.)
+  revisarAccesosRecuperados();
+  setInterval(revisarAccesosRecuperados, 30 * 60 * 1000);
 }
 
 // ========================

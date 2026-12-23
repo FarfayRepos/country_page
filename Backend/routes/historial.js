@@ -3,7 +3,7 @@
 import express from 'express';
 import db from '../server/db.js';
 import { verificarToken, requiereHistorial } from '../server/auth.js';
-import { situacionPagoActual } from '../server/bloqueoPagos.js';
+import { situacionPagoActual, clientesConPagoVencido, bloquearClientesVencidos } from '../server/bloqueoPagos.js';
 
 const router = express.Router();
 
@@ -117,6 +117,34 @@ router.get('/', async (req, res) => {
   } catch (err) {
     console.error('❌ Error al consultar historial:', err);
     res.status(500).json({ error: 'No se pudo consultar el historial' });
+  }
+});
+
+// GET /api/historial/vencidos — clientes ACTIVOS con el pago vencido hoy
+// (siguen entrando porque el bloqueo no se ha aplicado).
+router.get('/vencidos', async (req, res) => {
+  try {
+    res.json({ clientes: await clientesConPagoVencido() });
+  } catch (err) {
+    console.error('❌ Error al consultar clientes con pago vencido:', err);
+    res.status(500).json({ error: 'No se pudo consultar los clientes con pago vencido' });
+  }
+});
+
+// POST /api/historial/bloquear-vencidos  { ids: [..] }
+// Bloquea (activo → inactivo) a los clientes elegidos que sigan activos y con el
+// pago vencido; cada bloqueo queda en el historial a nombre de quien lo aplicó.
+router.post('/bloquear-vencidos', async (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : null;
+  if (!ids || !ids.length || ids.length > 2000 || !ids.every((id) => Number.isInteger(Number(id)) && Number(id) > 0)) {
+    return res.status(400).json({ error: 'Elige al menos un cliente para bloquear.' });
+  }
+  try {
+    const r = await bloquearClientesVencidos({ ids, actor: req.usuario });
+    res.json(r);
+  } catch (err) {
+    console.error('❌ Error al bloquear clientes con pago vencido:', err);
+    res.status(500).json({ error: 'No se pudo aplicar el bloqueo' });
   }
 });
 

@@ -997,7 +997,7 @@ router.post('/book', async (req, res) => {
       return res.status(404).json({ error: 'Cliente no encontrado' });
     }
 
-    // Bloqueo automático por falta de pago (desde el día de corte).
+    // Cliente bloqueado por falta de pago (bloqueo aplicado desde Historial).
     const bloqueo = await bloqueoPorPago({ id: cliente_id, rol: clientePlazo[0].rol });
     if (bloqueo) {
       return res.status(403).json({ error: bloqueo.mensaje, codigo: 'PAGO_VENCIDO', corte: bloqueo.corte });

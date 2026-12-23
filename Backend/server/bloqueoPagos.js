@@ -2,15 +2,19 @@ import db from "./db.js";
 import { registrarHistorial } from "./historial.js";
 
 // ============================================================================
-// Bloqueo automático por falta de pago (solo clientes).
+// Bloqueo por falta de pago (solo clientes).
 //
 // Regla: la fecha de corte es el último pago "pagado" + 1 mes. Desde el mismo
-// día de corte, si no hay un pago nuevo registrado:
-//   - el sistema pasa al cliente de "activo" a "inactivo" (se ve así en el panel),
-//   - no puede iniciar sesión ni reservar.
-// En cuanto se registra el pago, el sistema lo regresa a "activo".
+// día de corte el cliente tiene el pago VENCIDO.
 //
-//   Último pago 21/11/2026  →  corte 21/12/2026  →  inactivo desde el 21/12.
+//   Último pago 21/11/2026  →  corte 21/12/2026  →  vencido desde el 21/12.
+//
+// El bloqueo NO es automático: un cliente con el pago vencido sigue entrando
+// normalmente hasta que Admin o nash.farfay presionan "Bloquear clientes con
+// pago vencido" en Historial. En ese momento:
+//   - los clientes elegidos pasan de "activo" a "inactivo" (se ve así en el panel),
+//   - ya no pueden iniciar sesión ni reservar (se les explica el motivo).
+// En cuanto se registra su pago, el sistema los regresa a "activo".
 //
 // Si el personal cambia a mano el estatus de un cliente bloqueado (p. ej. lo
 // reactiva aunque deba), se respeta esa decisión: el sistema no lo vuelve a
@@ -144,24 +148,22 @@ async function cambioManualDespues(clienteId, eventoId) {
 
 /**
  * Bloquea a un cliente ACTIVO por falta de pago: estatus activo → inactivo y
- * registro en historial (usuario_id = NULL: lo hizo el sistema).
- * No hace nada si no está activo, ni si ya estaba bloqueado y el personal lo
- * reactivó a mano después. Si ya había un bloqueo registrado sin cambio de
- * estatus (versión anterior del bloqueo), le aplica ahora el estatus inactivo.
+ * registro en historial a nombre de quien presionó el botón (`actor`).
+ * No hace nada si el cliente no está activo.
+ * (El texto conserva el inicio "Bloqueo automático por falta de pago" porque
+ * así se reconocen los bloqueos en el historial, también los anteriores.)
  */
-export async function aplicarBloqueo({ clienteId, nombre, corte, ultimoPago }) {
+async function aplicarBloqueo({ clienteId, nombre, corte, ultimoPago, actor }) {
   try {
-    const ev = await ultimoEventoAcceso(clienteId);
-    if (ev?.tipo === "bloqueo" && (await cambioManualDespues(clienteId, ev.id))) return false;
     const [r] = await db.query(
       "UPDATE usuarios SET estatus = 'inactivo' WHERE id = ? AND rol = 'cliente' AND estatus = 'activo'",
       [clienteId]
     );
     if (!r.affectedRows) return false;
     await registrarHistorial(
-      null,
+      actor?.id ?? null,
       `${prefijo(TEXTO_BLOQUEO, clienteId)}corte ${fechaCorta(corte)} · ${nombre || "sin nombre"} · ` +
-        `último pago ${fechaCorta(ultimoPago)} · estatus activo → inactivo · por Sistema`
+        `último pago ${fechaCorta(ultimoPago)} · estatus activo → inactivo · por ${actor?.username || "Sistema"}`
     );
     return true;
   } catch (err) {
@@ -224,61 +226,107 @@ export async function clientesBloqueadosPorPago() {
   return new Set([...ultimo].filter(([, bloqueado]) => bloqueado).map(([id]) => id));
 }
 
+// Uso de la plataforma: se mide con las reservas (lo que el cliente hace en la
+// app y queda registrado). "Usa la plataforma" = hizo alguna reserva en los
+// últimos DIAS_USO días o tiene una clase próxima reservada.
+export const DIAS_USO = 30;
+
 /**
- * Tarea periódica:
- *  1. Bloquea (activo → inactivo) a los clientes ACTIVOS que llegaron a su fecha
- *     de corte sin pago nuevo, el mismo día aunque no intenten entrar.
- *  2. Reactiva a los bloqueados por pago que ya están al corriente
- *     (respaldo por si el pago se capturó por otra vía).
+ * Clientes ACTIVOS que hoy tienen el pago vencido (siguen entrando porque el
+ * bloqueo no se ha aplicado). `reactivadoAMano`: ya los habían bloqueado por
+ * pago y el personal (o la reactivación general) los reactivó después.
+ * `uso`: si están usando la plataforma (ver DIAS_USO).
  */
-export async function registrarBloqueosDelDia() {
+export async function clientesConPagoVencido() {
+  const [filas] = await db.query(
+    `SELECT u.id, TRIM(CONCAT(IFNULL(u.nombre, ''), ' ', IFNULL(u.apellido, ''))) AS nombre, u.tipo_cliente,
+            DATE_FORMAT(c.fecha_pago, '%Y-%m-%d') AS ultimo_pago,
+            DATE_FORMAT(DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH), '%Y-%m-%d') AS corte,
+            DATEDIFF(${HOY_CANCUN_SQL}, DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH)) AS dias_vencido,
+            DATE_FORMAT(r.ultima_reserva, '%Y-%m-%d') AS ultima_reserva,
+            IFNULL(r.reservas_recientes, 0) AS reservas_recientes,
+            DATE_FORMAT(r.proxima_clase, '%Y-%m-%d') AS proxima_clase
+     FROM usuarios u
+     JOIN contabilidad c ON c.id = ${ultimoPagoSql("u.id")}
+     LEFT JOIN (
+       SELECT cliente_id,
+              MAX(created_at) AS ultima_reserva,
+              SUM(created_at >= ${HOY_CANCUN_SQL} - INTERVAL ${DIAS_USO} DAY) AS reservas_recientes,
+              MIN(CASE WHEN fecha >= ${HOY_CANCUN_SQL} AND estatus IN ('pendiente', 'confirmada') THEN fecha END) AS proxima_clase
+       FROM reservas GROUP BY cliente_id
+     ) r ON r.cliente_id = u.id
+     WHERE u.rol = 'cliente' AND u.estatus = 'activo'
+       AND DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH) <= ${HOY_CANCUN_SQL}
+     ORDER BY corte ASC, nombre ASC`
+  );
+  const bloqueados = await clientesBloqueadosPorPago();
+  return filas.map((f) => ({
+    id: f.id,
+    nombre: f.nombre,
+    tipoCliente: f.tipo_cliente || "",
+    ultimoPago: f.ultimo_pago,
+    corte: f.corte,
+    diasVencido: Number(f.dias_vencido) || 0,
+    reactivadoAMano: bloqueados.has(f.id),
+    uso: {
+      activo: Number(f.reservas_recientes) > 0 || Boolean(f.proxima_clase),
+      ultimaReserva: f.ultima_reserva || null,
+      reservasRecientes: Number(f.reservas_recientes) || 0,
+      proximaClase: f.proxima_clase || null,
+    },
+  }));
+}
+
+/**
+ * Botón "Bloquear clientes con pago vencido" (Historial): bloquea a los clientes
+ * de `ids` que SIGUEN activos y con el pago vencido en este momento (se vuelve a
+ * comprobar aquí; un id que ya pagó o ya no está activo se omite).
+ * @returns {Promise<{bloqueados: Array<{id, nombre}>, omitidos: number}>}
+ */
+export async function bloquearClientesVencidos({ ids, actor }) {
+  const pedidos = new Set(ids.map(Number));
+  const vencidos = (await clientesConPagoVencido()).filter((c) => pedidos.has(c.id));
+  const bloqueados = [];
+  for (const c of vencidos) {
+    if (await aplicarBloqueo({ clienteId: c.id, nombre: c.nombre, corte: c.corte, ultimoPago: c.ultimoPago, actor })) {
+      bloqueados.push({ id: c.id, nombre: c.nombre });
+    }
+  }
+  return { bloqueados, omitidos: pedidos.size - bloqueados.length };
+}
+
+/**
+ * Tarea periódica: reactiva a los bloqueados por pago que ya están al corriente
+ * (respaldo por si el pago se capturó por otra vía). Ya NO bloquea a nadie:
+ * el bloqueo solo se aplica con el botón de Historial.
+ */
+export async function revisarAccesosRecuperados() {
   if (!bloqueoPagosActivo()) return;
   try {
-    const [filas] = await db.query(
-      `SELECT u.id, u.nombre, u.apellido,
-              DATE_FORMAT(c.fecha_pago, '%Y-%m-%d') AS ultimo_pago,
-              DATE_FORMAT(DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH), '%Y-%m-%d') AS corte
-       FROM usuarios u
-       JOIN contabilidad c ON c.id = ${ultimoPagoSql("u.id")}
-       WHERE u.rol = 'cliente' AND u.estatus = 'activo'
-         AND DATE_ADD(c.fecha_pago, INTERVAL 1 MONTH) <= ${HOY_CANCUN_SQL}`
-    );
-    let bloqueos = 0;
-    for (const f of filas) {
-      const nombre = `${f.nombre || ""} ${f.apellido || ""}`.trim();
-      if (await aplicarBloqueo({ clienteId: f.id, nombre, corte: f.corte, ultimoPago: f.ultimo_pago })) bloqueos += 1;
-    }
-
     let recuperados = 0;
     for (const clienteId of await clientesBloqueadosPorPago()) {
       if (await registrarRecuperacion({ clienteId })) recuperados += 1;
     }
-
-    if (bloqueos || recuperados) {
-      console.log(`🔒 Bloqueo por pago: ${bloqueos} cliente(s) pasados a inactivo, ${recuperados} reactivado(s)`);
-    }
+    if (recuperados) console.log(`🔓 Bloqueo por pago: ${recuperados} cliente(s) reactivado(s) al estar al corriente`);
   } catch (err) {
-    console.error("⚠️ Error revisando bloqueos por falta de pago:", err.message);
+    console.error("⚠️ Error revisando accesos recuperados por pago:", err.message);
   }
 }
 
 /**
- * Para clientes ACTIVOS (login, reservar, sesión abierta): ¿deben quedar
- * bloqueados por falta de pago? Si sí, aplica el bloqueo (→ inactivo).
- * Solo aplica a clientes; el personal e instructoras nunca se bloquean aquí.
+ * Para una sesión de cliente (reservar, sesión abierta): ¿está bloqueado por
+ * falta de pago? Solo si el bloqueo YA se aplicó (cliente inactivo por pago y
+ * todavía sin pagar). Un cliente ACTIVO nunca se bloquea aquí, aunque deba.
  * Si la consulta falla, NO bloquea (para no dejar fuera a nadie por un error).
  * @returns {Promise<null | {corte: string, mensaje: string}>}
  */
 export async function bloqueoPorPago({ id, rol }) {
   if (!bloqueoPagosActivo() || (rol || "cliente") !== "cliente") return null;
   try {
-    const s = await situacionPago(id);
-    if (!s.bloqueado) return null;
-    const ev = await ultimoEventoAcceso(id);
-    // El personal lo reactivó a mano después del bloqueo: se respeta.
-    if (ev?.tipo === "bloqueo" && (await cambioManualDespues(id, ev.id))) return null;
-    await aplicarBloqueo({ clienteId: id, nombre: s.nombre, corte: s.corte, ultimoPago: s.ultimoPago });
-    return { corte: s.corte, mensaje: mensajeBloqueo(s.corte) };
+    const [[u]] = await db.query("SELECT estatus FROM usuarios WHERE id = ?", [id]);
+    if (!u || (u.estatus || "").toLowerCase() !== "inactivo") return null;
+    const r = await revisarInactivoPorPago({ id, rol });
+    return r?.mensaje ? { corte: r.corte, mensaje: r.mensaje } : null;
   } catch (err) {
     console.error("⚠️ No se pudo revisar el pago del cliente", id, err.message);
     return null;

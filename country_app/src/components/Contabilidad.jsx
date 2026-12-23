@@ -129,7 +129,7 @@ const MembershipAdminDashboard = () => {
         return {
           icon: <AlertTriangle size={14} />,
           className: 'payment-alert payment-alert-overdue',
-          title: `Pago vencido el ${status.proxima_fecha}. Acceso bloqueado hasta que se registre su pago.`,
+          title: `Pago vencido el ${status.proxima_fecha}. Sigue entrando hasta que se aplique el bloqueo desde Historial.`,
           text: 'VENCIDO'
         }
       case 'proximo_vencer':

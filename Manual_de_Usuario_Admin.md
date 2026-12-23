@@ -78,7 +78,7 @@ Los estados se pueden cambiar directamente desde la tabla, en el desplegable de 
 |---|---|
 | **Activo** | Cliente con membresia vigente y acceso normal al sistema |
 | **Inactivo** | Cliente que ya no utiliza el servicio activamente |
-| **Bloqueado** | Acceso restringido (tambien se aplica automaticamente si el pago esta vencido) |
+| **Bloqueado** | Acceso restringido. Los clientes con pago vencido **no** se bloquean solos: pasan a Inactivo cuando Admin o nash.farfay presionan **"Bloquear clientes con pago vencido"** en Historial, y se reactivan solos al registrar su pago |
 | **Pendiente** | En proceso de incorporacion o verificacion |
 
 **Para cambiar el estado:**

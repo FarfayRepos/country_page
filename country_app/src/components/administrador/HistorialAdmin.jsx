@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw, FileSpreadsheet, FileText, Download, X } from "lucide-react"
+import { Lock, Search, ChevronLeft, ChevronRight, RefreshCw, FileSpreadsheet, FileText, Download, X, ShieldAlert } from "lucide-react"
 import { toast } from "react-toastify"
 import "../../CSS/Contabilidad.css"
 import "../../CSS/DashboardCaballos.css"
@@ -193,6 +193,18 @@ function FilaRecuperado({ r }) {
   )
 }
 
+// ---------- Uso de la plataforma (clientes con pago vencido) ----------
+const isoCorto = (iso) => (iso ? fechaLarga(iso.split("-").reverse().join("/")) : "")
+function textoUso(uso) {
+  if (!uso) return ""
+  const partes = []
+  if (uso.reservasRecientes) partes.push(`${uso.reservasRecientes} ${uso.reservasRecientes === 1 ? "reserva" : "reservas"} en 30 días`)
+  if (uso.proximaClase) partes.push(`próxima clase ${isoCorto(uso.proximaClase)}`)
+  if (uso.ultimaReserva) partes.push(`última reserva hecha el ${isoCorto(uso.ultimaReserva)}`)
+  else partes.push("nunca ha reservado")
+  return partes.join(" · ")
+}
+
 // ---------- Exportación (CSV / PDF) del día elegido ----------
 // "05/11/2026" → "2026-11-05" (formato que Excel reconoce como fecha)
 const fechaIso = (txt) => {
@@ -232,6 +244,8 @@ function reactivadosSinPago(registrosEstatus) {
     const d = interpretar(r.accion)
     if (!d.clienteId || vistos.has(d.clienteId)) return
     vistos.add(d.clienteId)
+    // Solo reactivaciones hechas por el personal (no la reactivación general del Sistema).
+    if (!r.usuario_id) return
     const p = pagoDeCambio(d, r.pago_actual)
     if (d.a === "activo" && p.estado === "pendiente") lista.push({ id: r.id, clienteId: d.clienteId, nombre: nombrePropio(d.cliente), vencio: p.corte })
   })
@@ -260,6 +274,11 @@ export default function HistorialAdmin() {
   const [panel, setPanel] = useState(false)
   const [rango, setRango] = useState({ desde: "", hasta: "" })
   const panelRef = useRef(null)
+  // Clientes activos con el pago vencido (siguen entrando hasta aplicar el bloqueo).
+  const [vencidos, setVencidos] = useState(null)
+  const [confirmar, setConfirmar] = useState(false)
+  const [elegidos, setElegidos] = useState(() => new Set())
+  const [bloqueando, setBloqueando] = useState(false)
   const abiertasRef = useRef(abiertas)
   abiertasRef.current = abiertas
 
@@ -279,9 +298,17 @@ export default function HistorialAdmin() {
     return res.json()
   }, [dia, q])
 
+  const cargarVencidos = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/vencidos`)
+      if (res.ok) setVencidos((await res.json()).clientes || [])
+    } catch { /* la tarjeta se queda como estaba */ }
+  }, [])
+
   const cargar = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setCargando(true)
     setError(null)
+    cargarVencidos()
     try {
       const tipos = ["estatus", ...Object.keys(SECCIONES).filter((k) => abiertasRef.current[k])]
       const resultados = await Promise.all(tipos.map((t) => pedir(t)))
@@ -293,7 +320,7 @@ export default function HistorialAdmin() {
     } finally {
       if (!silencioso) setCargando(false)
     }
-  }, [pedir])
+  }, [pedir, cargarVencidos])
 
   useEffect(() => { if (autorizado) cargar() }, [autorizado, cargar])
 
@@ -358,6 +385,41 @@ export default function HistorialAdmin() {
 
   // Descarga TODOS los movimientos del día elegido (con la búsqueda aplicada),
   // pidiéndolos al servidor, que valida que la cuenta tenga acceso al historial.
+  // ---------- Bloqueo de clientes con pago vencido ----------
+  const abrirConfirmar = () => {
+    setElegidos(new Set((vencidos || []).map((v) => v.id)))
+    setConfirmar(true)
+  }
+  const alternarElegido = (id) => {
+    const nuevo = new Set(elegidos)
+    if (nuevo.has(id)) nuevo.delete(id); else nuevo.add(id)
+    setElegidos(nuevo)
+  }
+  const bloquearVencidos = async () => {
+    if (!elegidos.size) return
+    setBloqueando(true)
+    try {
+      const res = await fetch(`${API}/bloquear-vencidos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [...elegidos] }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.status === 403) throw new Error("Tu cuenta no tiene permiso para aplicar el bloqueo.")
+      if (!res.ok) throw new Error(json.error || `No se pudo aplicar el bloqueo (error ${res.status}).`)
+      const n = json.bloqueados?.length || 0
+      toast.success(`${n} ${n === 1 ? "cliente bloqueado" : "clientes bloqueados"} por falta de pago.`)
+      if (json.omitidos) toast.info(`${json.omitidos} no se ${json.omitidos === 1 ? "bloqueó" : "bloquearon"}: ya no estaba${json.omitidos === 1 ? "" : "n"} activo${json.omitidos === 1 ? "" : "s"} o ya pagó.`)
+      setConfirmar(false)
+      setDia("hoy")
+      cargar()
+    } catch (e) {
+      toast.error(e.message || "No se pudo aplicar el bloqueo.")
+    } finally {
+      setBloqueando(false)
+    }
+  }
+
   const errorRango = !rango.desde || !rango.hasta
     ? "Elige las dos fechas."
     : rango.desde > rango.hasta
@@ -587,6 +649,32 @@ export default function HistorialAdmin() {
           ))}
         </div>
 
+        <div className="hx-lateral">
+        {/* Clientes con pago vencido que siguen entrando */}
+        <aside className="hx-card hx-vencidos">
+          <h3><ShieldAlert size={18} /> Pagos vencidos</h3>
+          {vencidos === null ? (
+            <p>Consultando…</p>
+          ) : vencidos.length ? (
+            <>
+              <p>
+                <b>{vencidos.length}</b> {vencidos.length === 1 ? "cliente activo tiene" : "clientes activos tienen"} el pago vencido
+                y {vencidos.length === 1 ? "puede" : "pueden"} seguir entrando.
+              </p>
+              <div className="hx-uso-resumen">
+                <span className="hx-uso hx-uso-si"><b>{vencidos.filter((v) => v.uso?.activo).length}</b> usan la plataforma</span>
+                <span className="hx-uso hx-uso-no"><b>{vencidos.filter((v) => !v.uso?.activo).length}</b> sin uso reciente</span>
+              </div>
+              <button type="button" className="hx-bloquear" onClick={abrirConfirmar}>
+                <Lock size={16} /> Ver y bloquear clientes con pago vencido
+              </button>
+            </>
+          ) : (
+            <p className="hx-vencidos-ok">Ningún cliente activo tiene el pago vencido.</p>
+          )}
+          <small>El bloqueo no es automático: solo se aplica al presionar este botón. “Usa la plataforma” = reservó en los últimos 30 días o tiene una clase próxima.</small>
+        </aside>
+
         {/* Para revisar */}
         <aside className="hx-card hx-revisar">
           <h3>Revisar</h3>
@@ -598,7 +686,71 @@ export default function HistorialAdmin() {
             </div>
           )) : <div className="hx-revisar-item hx-revisar-ok">Nadie por revisar este día.</div>}
         </aside>
+        </div>
       </div>
+
+      {confirmar && vencidos && (
+        <div className="hx-modal-fondo" onMouseDown={(e) => { if (e.target === e.currentTarget && !bloqueando) setConfirmar(false) }}>
+          <div className="hx-modal" role="dialog" aria-modal="true" aria-labelledby="hx-modal-titulo">
+            <div className="hx-panel-cabeza">
+              <strong id="hx-modal-titulo">Bloquear clientes con pago vencido</strong>
+              <button type="button" className="hx-panel-cerrar" onClick={() => setConfirmar(false)} disabled={bloqueando} aria-label="Cerrar"><X size={16} /></button>
+            </div>
+            <p className="hx-modal-texto">
+              Los clientes marcados pasarán a <b>Inactivo</b> y ya no podrán iniciar sesión ni reservar.
+              En cuanto se registre su pago se reactivan solos. Desmarca a quien no quieras bloquear.
+            </p>
+            <div className="hx-modal-lista">
+              {[
+                { clave: "si", titulo: "Usan la plataforma", lista: vencidos.filter((v) => v.uso?.activo) },
+                { clave: "no", titulo: "Sin uso reciente", lista: vencidos.filter((v) => !v.uso?.activo) },
+              ].filter((g) => g.lista.length).map((g) => {
+                const todosGrupo = g.lista.every((v) => elegidos.has(v.id))
+                return (
+                  <section key={g.clave} className={`hx-modal-grupo hx-modal-grupo-${g.clave}`}>
+                    <label className="hx-modal-todos">
+                      <input type="checkbox" checked={todosGrupo}
+                        onChange={() => {
+                          const nuevo = new Set(elegidos)
+                          g.lista.forEach((v) => (todosGrupo ? nuevo.delete(v.id) : nuevo.add(v.id)))
+                          setElegidos(nuevo)
+                        }} />
+                      {g.titulo} ({g.lista.length})
+                    </label>
+                    <ul>
+                      {g.lista.map((v) => (
+                        <li key={v.id}>
+                          <label>
+                            <input type="checkbox" checked={elegidos.has(v.id)} onChange={() => alternarElegido(v.id)} />
+                            <span className="hx-modal-cliente">
+                              <strong>
+                                {nombrePropio(v.nombre) || "Sin nombre"} <small>#{v.id}</small>
+                                <span className={`hx-uso ${v.uso?.activo ? "hx-uso-si" : "hx-uso-no"}`}>{v.uso?.activo ? "Usa la plataforma" : "Sin uso reciente"}</span>
+                              </strong>
+                              <small>
+                                Venció {isoCorto(v.corte)}
+                                {" · "}{v.diasVencido === 0 ? "hoy" : `hace ${v.diasVencido} ${v.diasVencido === 1 ? "día" : "días"}`}
+                                {v.reactivadoAMano && <em> · ya lo habían reactivado</em>}
+                              </small>
+                              <small className="hx-modal-uso">{textoUso(v.uso)}</small>
+                            </span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )
+              })}
+            </div>
+            <div className="hx-modal-botones">
+              <button type="button" className="fin-btn fin-btn-ghost" onClick={() => setConfirmar(false)} disabled={bloqueando}>Cancelar</button>
+              <button type="button" className="hx-bloquear" onClick={bloquearVencidos} disabled={bloqueando || !elegidos.size}>
+                <Lock size={16} /> {bloqueando ? "Bloqueando…" : `Bloquear ${elegidos.size} ${elegidos.size === 1 ? "cliente" : "clientes"}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <p className="home-insight-caption">Horas en hora de Cancún · se actualiza sola cada minuto. Solo la consultan las cuentas autorizadas.</p>
     </div>

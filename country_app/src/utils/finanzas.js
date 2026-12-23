@@ -57,14 +57,14 @@ export const estadoTexto = (e) => etiqueta(ESTADOS_PAGO, e);
 export const estatusTexto = (e) => (e === "activo" ? "Activo" : e === "bloqueado" ? "Bloqueado" : e ? "Inactivo" : "-");
 
 /**
- * Situación de la cuenta HOY (misma regla que el bloqueo automático del backend):
+ * Situación de la cuenta HOY (misma regla de vencimiento que el bloqueo por pago del backend):
  * vencido desde el día de corte (último pago + 1 mes). Los clientes que no están
  * activos muestran su estatus en lugar del atraso.
  * @returns {{ texto: string, clase: string, detalle: string }}
  */
 export function situacionCuenta(cuenta) {
   if (!cuenta) return { texto: "-", clase: "pendiente", detalle: "" }
-  // Inactivo por el bloqueo automático de pago: se muestra el atraso.
+  // Inactivo por el bloqueo de pago (aplicado desde Historial): se muestra el atraso.
   if (cuenta.bloqueo_pago && cuenta.vencido) {
     return {
       texto: cuenta.dias_vencido === 0 ? "Vence hoy" : `Vencido ${cuenta.dias_vencido} d`,
@@ -84,7 +84,7 @@ export function situacionCuenta(cuenta) {
     return {
       texto: cuenta.dias_vencido === 0 ? "Vence hoy" : `Vencido ${cuenta.dias_vencido} d`,
       clase: "vencido",
-      detalle: `Acceso bloqueado desde ${fechaCorta(cuenta.proximo_pago)}`,
+      detalle: `Pago vencido desde ${fechaCorta(cuenta.proximo_pago)} · sigue entrando hasta aplicar el bloqueo`,
     }
   }
   return { texto: "Al corriente", clase: "pagado", detalle: `Próximo corte ${fechaCorta(cuenta.proximo_pago)}` }
@@ -344,7 +344,7 @@ export function calcularResumen(pagos = [], cuentas = [], hoy = "") {
     .sort((a, b) => b.cobrado - a.cobrado || a.cliente.localeCompare(b.cliente));
 
   const activos = cuentas.filter((c) => c.estatus_cliente === "activo");
-  // Vencidos desde el día de corte: activos, o inactivos por el bloqueo automático de pago.
+  // Vencidos desde el día de corte: activos, o inactivos por el bloqueo de pago.
   const vencidos = cuentas.filter((c) => c.vencido && (c.estatus_cliente === "activo" || c.bloqueo_pago))
     .sort((a, b) => b.dias_vencido - a.dias_vencido);
   const sinPagos = activos.filter((c) => !c.ultimo_pago);

@@ -1013,7 +1013,7 @@ function VistaClientes({ resumen: r, exportarProps, onVerHistorial }) {
   return (
     <Tarjeta
       icon={Users} titulo={`Clientes con movimientos · ${r.porCliente.length}`}
-      caption="“Pago del mes” es lo cobrado en el último mes con pago de cada cliente (dentro del periodo filtrado); el total de abajo es todo lo cobrado en el periodo. Pagos, pendiente y “Último pago en el periodo” también dependen de los filtros. “Situación hoy” es el estado de cuenta actual, con la misma regla del bloqueo automático: vencido desde la fecha de corte (último pago + 1 mes)."
+      caption="“Pago del mes” es lo cobrado en el último mes con pago de cada cliente (dentro del periodo filtrado); el total de abajo es todo lo cobrado en el periodo. Pagos, pendiente y “Último pago en el periodo” también dependen de los filtros. “Situación hoy” es el estado de cuenta actual, con la misma regla del bloqueo por pago: vencido desde la fecha de corte (último pago + 1 mes). El bloqueo se aplica desde Historial."
       exportar={<BotonesExportar id="clientes" compacto {...exportarProps} />}
     >
       {r.porCliente.length ? (
